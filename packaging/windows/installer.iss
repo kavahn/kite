@@ -36,6 +36,9 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "..\..\target\release\kite.exe"; DestDir: "{app}"; Flags: ignoreversion
+; ffmpeg for video thumbnails, compression and in-chat playback (see FFMPEG-LICENSE.txt).
+Source: "..\..\target\release\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "FFMPEG-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Kite"; Filename: "{app}\kite.exe"

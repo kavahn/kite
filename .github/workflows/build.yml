@@ -36,6 +36,15 @@ jobs:
           cache-on-failure: true
       - name: Build
         run: cargo build --release --locked
+      - name: Bundle ffmpeg (video thumbnails, compression and playback)
+        shell: pwsh
+        run: |
+          # Chocolatey verifies the download's checksum. Copy the real exe, not choco's shim.
+          choco install ffmpeg -y --no-progress
+          $exe = Get-ChildItem "$env:ChocolateyInstall\lib\ffmpeg" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $exe) { throw "ffmpeg.exe not found" }
+          Copy-Item $exe.FullName target\release\ffmpeg.exe
+          target\release\ffmpeg.exe -hide_banner -version | Select-Object -First 1
       - name: Installer and portable zip
         shell: pwsh
         run: |
@@ -46,7 +55,7 @@ jobs:
             $env:Path += ";$inno"
           }
           iscc /DVersion=$version packaging\windows\installer.iss
-          Compress-Archive -Path target\release\kite.exe -DestinationPath "dist\Kite-windows-x64-portable.zip"
+          Compress-Archive -Path target\release\kite.exe, target\release\ffmpeg.exe, packaging\windows\FFMPEG-LICENSE.txt -DestinationPath "dist\Kite-windows-x64-portable.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: windows

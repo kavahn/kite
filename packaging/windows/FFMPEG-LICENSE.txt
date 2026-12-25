@@ -1,0 +1,10 @@
+Kite for Windows ships ffmpeg.exe, an unmodified build of FFmpeg (https://ffmpeg.org) from
+https://www.gyan.dev/ffmpeg/builds/, installed through Chocolatey at build time.
+
+Kite runs it as a separate program to read videos' size and length, make thumbnails, compress
+clips that are too big for one upload, and play videos inside the chat.
+
+That FFmpeg build is licensed under the GNU General Public License, version 3. Its source code
+is available from https://ffmpeg.org/download.html and https://github.com/FFmpeg/FFmpeg, and the
+build configuration from https://www.gyan.dev/ffmpeg/builds/. Kite itself is MIT licensed; see
+LICENSE in the source repository.

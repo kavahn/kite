@@ -14,7 +14,7 @@ Grab the latest build from [Releases](https://github.com/kavahn/kite/releases):
 - **Windows:** `…-setup.exe` installs for your user (no admin needed); the portable zip runs anywhere.
   The app isn't code-signed yet, so SmartScreen may warn the first time: **More info → Run anyway**.
 - **Linux:** unpack the `.tar.gz` and run `./install.sh`, which puts it in `~/.local/bin` and your
-  app launcher.
+  app launcher. Install `ffmpeg` from your distro for video thumbnails, compression and playback.
 - **macOS (Apple Silicon):** experimental. Unsigned, so allow it under System Settings → Privacy & Security.
 
 Every release lists SHA-256 checksums and carries a signed build attestation, so you can check a
@@ -27,9 +27,12 @@ gh attestation verify Kite-*-setup.exe --repo kavahn/kite
 ## Features
 
 **Chat**
-- Spaces and rooms, unread counts, typing indicators, read receipts
+- Spaces and rooms, direct messages, invites; create, join and leave rooms from the sidebar
+- Unread counts, typing indicators, read receipts
 - Markdown, replies, edits (↑ edits your last message), deletes, reactions with colour emoji
-- Images inline, video/audio/file cards, link previews fetched by your server
+- Images inline, videos play in the chat (with seeking and volume), link previews fetched by your server
+- Videos upload with a thumbnail, size and length; clips too big for one upload can be
+  compressed to fit so they play in every app (uses ffmpeg, bundled on Windows)
 - Drag and drop, paste images, uploads with progress; asks before anything over 1 GB
 - End-to-end encryption, verification with your recovery key
 

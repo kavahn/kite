@@ -22,7 +22,8 @@ pub enum Cmd {
     /// `public` = a normal read receipt; otherwise a private one only our own devices see.
     MarkRead { room: OwnedRoomId, public: bool },
     /// Upload a file from disk and post it (the size gate has already been passed in the UI).
-    Upload { room: OwnedRoomId, path: std::path::PathBuf, reply_to: Option<String> },
+    /// `compress`: re-encode a video so it fits in one upload first.
+    Upload { room: OwnedRoomId, path: std::path::PathBuf, reply_to: Option<String>, compress: bool },
     /// Save an attachment into the Downloads folder (`open` = open it afterwards).
     Download { file: Attachment, open: bool },
     /// Decode an image (thumbnail or full size) into the shared image cache.
@@ -50,6 +51,8 @@ pub enum Cmd {
     /// Look for a newer release (`manual`: report "up to date" and errors too).
     CheckUpdate { manual: bool },
     CreateRoom(crate::rooms::NewRoom),
+    /// Fetch a video for the in-chat player (`key`: the timeline item id).
+    PrepareVideo { key: String, file: Attachment },
     /// Room address, id or matrix.to link.
     JoinRoom(String),
     /// Matrix ID (or bare name on your own server).
@@ -83,6 +86,7 @@ pub enum Ev {
     Bridges(Vec<crate::bridges::Status>),
     Update(UpdateState),
     UserSearch { term: String, hits: Vec<crate::rooms::UserHit> },
+    VideoReady { key: String, result: Result<(std::path::PathBuf, crate::video::Probe), String> },
     /// A room action finished (shown in the dialog that started it).
     RoomActionDone(Result<String, String>),
     /// Show this room (e.g. the chat with a bridge bot we just messaged).

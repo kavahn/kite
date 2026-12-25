@@ -23,6 +23,7 @@ mod timeline;
 mod types;
 mod ui;
 mod update;
+mod video;
 
 use eframe::egui;
 use tracing_subscriber::EnvFilter;

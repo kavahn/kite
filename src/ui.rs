@@ -34,6 +34,8 @@ mod chat;
 mod settings;
 #[path = "room_ui.rs"]
 mod room_ui;
+#[path = "video_ui.rs"]
+mod video_ui;
 
 /// Background enumeration of screens/windows with thumbnails for the Go Live dialog.
 struct Picker {
@@ -200,6 +202,7 @@ pub struct App {
 
     go_live_open: bool,
     room_ui: room_ui::RoomUi,
+    video: video_ui::VideoUi,
     update: Option<crate::types::UpdateState>,
     /// "Later" was clicked on the update bar.
     update_hidden: bool,
@@ -278,6 +281,7 @@ impl App {
             theater: false,
             go_live_open: false,
             room_ui: Default::default(),
+            video: video_ui::VideoUi::new(),
             update: None,
             update_hidden: false,
             update_installing: false,
@@ -375,6 +379,7 @@ impl App {
             Ev::Update(u) => self.update = Some(u),
             Ev::UserSearch { term, hits } => self.room_ui.on_search(term, hits),
             Ev::RoomActionDone(r) => self.room_ui.on_done(r),
+            Ev::VideoReady { key, result } => self.on_video_ready(key, result),
             Ev::Select(room) => {
                 self.selected = Some(room.clone());
                 // Stay in the current space if the room is in it.
@@ -747,6 +752,9 @@ impl App {
         let galley = theme::one_line(p, &r.name, egui::FontId::proportional(14.0), color, name_rect.width());
         p.galley(Pos2::new(name_rect.left(), row.center().y - galley.size().y / 2.0), galley, color);
         if resp.clicked() {
+            if self.selected.as_ref() != Some(&r.id) {
+                self.pause_videos();
+            }
             self.selected = Some(r.id.clone());
             self.send(Cmd::OpenRoom(r.id.clone()));
             // Clicking a video room joins its call, like a voice channel.
@@ -1694,6 +1702,7 @@ impl eframe::App for App {
         self.go_live_dialog(&ctx);
         self.settings_dialog(&ctx);
         self.room_dialogs(&ctx);
+        self.compress_dialog(&ctx);
         self.popout_windows(&ctx);
         self.chat_overlays(&ctx);
         self.error_toasts(&ctx);

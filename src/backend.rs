@@ -113,6 +113,22 @@ pub async fn run(
                 session::clear();
                 ev.send(Ev::NeedLogin { error: None });
             }
+            Cmd::PrepareVideo { key, file } => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    let result = async {
+                        let path = files::fetch_for_playback(&client, &file, &shared).await?;
+                        let p = path.clone();
+                        let probe = tokio::task::spawn_blocking(move || crate::video::probe(&p))
+                            .await?
+                            .context("couldn't read the video")?;
+                        anyhow::Ok((path, probe))
+                    }
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                    ev.send(Ev::VideoReady { key, result });
+                });
+            }
             Cmd::CreateRoom(spec) => {
                 let Some(client) = client else { continue };
                 tokio::spawn(async move {
@@ -320,10 +336,10 @@ pub async fn run(
                     }
                 });
             }
-            Cmd::Upload { room, path, reply_to } => {
+            Cmd::Upload { room, path, reply_to, compress } => {
                 let Some(client) = client else { continue };
                 let Some(r) = client.get_room(&room) else { continue };
-                tokio::spawn(files::upload(client, r, path, reply_to, shared));
+                tokio::spawn(files::upload(client, r, path, reply_to, compress, shared));
             }
             Cmd::Download { file, open } => {
                 let Some(client) = client else { continue };

@@ -111,6 +111,11 @@ impl Shared {
         (id, cancel)
     }
 
+    pub fn remove_transfer(&self, id: u64) {
+        self.transfers.lock().retain(|t| t.id != id);
+        self.repaint();
+    }
+
     pub fn update_transfer(&self, id: u64, f: impl FnOnce(&mut Transfer)) {
         if let Some(t) = self.transfers.lock().iter_mut().find(|t| t.id == id) {
             f(t);

@@ -265,7 +265,35 @@ fn thumbnail_jpeg(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>, u32, u32)> {
     Some((w, h, out.into_inner(), tw, th))
 }
 
-pub async fn upload(client: Client, room: Room, path: PathBuf, reply_to: Option<String>, shared: Arc<Shared>) {
+pub async fn upload(client: Client, room: Room, path: PathBuf, reply_to: Option<String>, compress: bool, shared: Arc<Shared>) {
+    if compress {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
+        let (id, cancel) = shared.add_transfer(true, Some(room.room_id().to_owned()), name.clone(), 0);
+        shared.update_transfer(id, |t| t.note = Some("Compressing so it fits in one upload…".into()));
+        let target = part_size(&client, &shared).await;
+        let (src, sh, c) = (path.clone(), shared.clone(), cancel.clone());
+        let res = tokio::task::spawn_blocking(move || {
+            let probe = crate::video::probe(&src).context("couldn't read the video")?;
+            crate::video::compress(&src, &probe, target, &open_cache_dir(), &c, |p| {
+                sh.update_transfer(id, |t| t.note = Some(format!("Compressing so it fits in one upload… {:.0}%", p * 100.0)));
+            })
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|r| r);
+        shared.remove_transfer(id);
+        match res {
+            Ok(small) => {
+                Box::pin(upload(client, room, small, reply_to, false, shared)).await;
+            }
+            Err(e) => {
+                let (id, _) = shared.add_transfer(true, Some(room.room_id().to_owned()), name, 0);
+                let state = if cancel.load(Ordering::Relaxed) { TransferState::Cancelled } else { TransferState::Failed(format!("{e:#}")) };
+                shared.update_transfer(id, |t| t.state = state);
+            }
+        }
+        return;
+    }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let size = match tokio::fs::metadata(&path).await {
         Ok(m) if m.is_file() => m.len(),
@@ -350,6 +378,37 @@ async fn upload_inner(
         }
     }
 
+    // Video: size, length and a poster frame, so Kite and Element show a player, not a file.
+    let is_video = mime.type_() == mime::VIDEO;
+    if is_video && crate::video::ffmpeg().is_some() {
+        let src = path.to_owned();
+        let meta = tokio::task::spawn_blocking(move || {
+            let p = crate::video::probe(&src)?;
+            Some((p, crate::video::poster(&src, p.duration_ms, 800)))
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some((p, poster)) = meta {
+            info["w"] = json!(p.width);
+            info["h"] = json!(p.height);
+            info["duration"] = json!(p.duration_ms);
+            if let Some((mut jpg, tw, th)) = poster {
+                let tinfo = json!({ "mimetype": "image/jpeg", "size": jpg.len(), "w": tw, "h": th });
+                if encrypted {
+                    let mut enc = Enc::new();
+                    enc.apply(&mut jpg);
+                    let uri = upload_part(client, &octet, jpg, shared, id, 0, cancel).await?;
+                    info["thumbnail_file"] = enc.file_json(uri.as_str());
+                } else {
+                    let uri = upload_part(client, &mime::IMAGE_JPEG, jpg, shared, id, 0, cancel).await?;
+                    info["thumbnail_url"] = json!(uri.as_str());
+                }
+                info["thumbnail_info"] = tinfo;
+            }
+        }
+    }
+
     // Stream the file part by part; at most one part is in memory.
     let mut file = tokio::fs::File::open(path).await.with_context(|| format!("opening {}", path.display()))?;
     let mut enc = encrypted.then(Enc::new);
@@ -371,7 +430,9 @@ async fn upload_inner(
         info!("uploaded part {}/{} of {name}", uris.len(), n_parts);
     }
 
-    let msgtype = if multi {
+    // Split videos stay m.video (with their parts) so Kite plays them; other apps see the
+    // body text explaining they need Kite.
+    let msgtype = if multi && !is_video {
         "m.file"
     } else {
         match mime.type_() {
@@ -445,6 +506,42 @@ pub async fn download(client: Client, file: Attachment, open_after: bool, shared
             t.state =
                 if cancel.load(Ordering::Relaxed) { TransferState::Cancelled } else { TransferState::Failed(format!("{e:#}")) }
         }),
+    }
+}
+
+/// Downloads (and decrypts) a video into the private cache for the in-chat player, reusing an
+/// earlier copy of the same file.
+pub async fn fetch_for_playback(client: &Client, file: &Attachment, shared: &Arc<Shared>) -> Result<PathBuf> {
+    let first = match &file.source {
+        MediaSource::Plain(u) => u.to_string(),
+        MediaSource::Encrypted(f) => f.url.to_string(),
+    };
+    let tag: String = Sha256::digest(first.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let ext = Path::new(&sanitize_name(&file.name)).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "mp4".into());
+    let dest = open_cache_dir().join(format!("play-{tag}.{ext}"));
+    if let (Ok(m), Some(size)) = (tokio::fs::metadata(&dest).await, file.size) {
+        if m.len() == size {
+            return Ok(dest);
+        }
+    }
+    let (id, cancel) = shared.add_transfer(false, None, sanitize_name(&file.name), file.size.unwrap_or(0));
+    shared.update_transfer(id, |t| t.auto_dismiss = true);
+    let tmp = dest.with_extension("part");
+    let r = download_to(client, file, &tmp, shared, id, &cancel).await;
+    match r {
+        Ok(()) => {
+            tokio::fs::rename(&tmp, &dest).await?;
+            shared.update_transfer(id, |t| {
+                t.done = t.total;
+                t.state = TransferState::Done;
+            });
+            Ok(dest)
+        }
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            shared.remove_transfer(id);
+            Err(e)
+        }
     }
 }
 

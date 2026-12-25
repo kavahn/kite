@@ -108,6 +108,13 @@ impl App {
             || self.go_live_open
             || self.settings_open
             || self.room_modal_open()
+            || self.video_modal_open()
+    }
+
+    /// A video too big for one upload, when ffmpeg can shrink it.
+    fn offer_compress(&self, path: &std::path::Path, size: u64) -> bool {
+        let video = mime_guess::from_path(path).first().is_some_and(|m| m.type_() == mime::VIDEO);
+        video && size > self.part_limit() && crate::video::ffmpeg().is_some()
     }
 
     /// Upload a file now, or ask first if it's over the limit.
@@ -119,8 +126,10 @@ impl App {
         }
         if size > self.upload_limit() {
             self.chat.oversize.push(Oversize { room: room.clone(), path, size, reply_to });
+        } else if self.offer_compress(&path, size) {
+            self.video.big.push(video_ui::VideoBig { room: room.clone(), path, size, reply_to });
         } else {
-            self.send(Cmd::Upload { room: room.clone(), path, reply_to });
+            self.send(Cmd::Upload { room: room.clone(), path, reply_to, compress: false });
         }
     }
 
@@ -229,6 +238,18 @@ impl App {
             }
         }
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// Inline player (poster first) plus the file row for saving it.
+    fn video_message(&mut self, ui: &mut egui::Ui, id: &str, file: &Attachment) {
+        let poster = if file.thumb.is_some() && !self.video_has_player(id) {
+            Some(self.image_view(ui, file, None, None, Vec2::new(480.0, 300.0)))
+        } else {
+            None
+        };
+        self.video_view(ui, id, file, poster);
+        ui.add_space(4.0);
+        self.file_card(ui, file, Icon::Play);
     }
 
     fn file_card(&mut self, ui: &mut egui::Ui, file: &Attachment, icon: Icon) {
@@ -716,20 +737,15 @@ impl App {
                 self.image_view(ui, file, None, None, Vec2::splat(180.0));
             }
             Body::Video { file, caption: cap } => {
-                if file.thumb.is_some() {
-                    let r = self.image_view(ui, file, None, None, Vec2::new(420.0, 240.0));
-                    let c = r.rect.center();
-                    ui.painter().circle_filled(c, 22.0, Color32::from_black_alpha(170));
-                    crate::icons::paint(ui.painter(), crate::icons::square(c + Vec2::new(2.0, 0.0), 18.0), Icon::Play, pal().text_strong);
-                    if r.on_hover_text("Play in your video player").clicked() {
-                        self.send(Cmd::Download { file: file.clone(), open: true });
-                    }
-                }
-                self.file_card(ui, file, Icon::Play);
+                self.video_message(ui, &it.id, file);
                 caption(self, ui, cap);
             }
             Body::Audio { file, caption: cap } => {
                 self.file_card(ui, file, Icon::Speaker);
+                caption(self, ui, cap);
+            }
+            Body::File { file, caption: cap } if file.mime.as_deref().is_some_and(|m| m.starts_with("video/")) => {
+                self.video_message(ui, &it.id, file);
                 caption(self, ui, cap);
             }
             Body::File { file, caption: cap } => {
@@ -1050,7 +1066,11 @@ impl App {
         if let Some(go) = choice {
             let o = self.chat.oversize.remove(0);
             if go {
-                self.send(Cmd::Upload { room: o.room, path: o.path, reply_to: o.reply_to });
+                if self.offer_compress(&o.path, o.size) {
+                    self.video.big.push(video_ui::VideoBig { room: o.room, path: o.path, size: o.size, reply_to: o.reply_to });
+                } else {
+                    self.send(Cmd::Upload { room: o.room, path: o.path, reply_to: o.reply_to, compress: false });
+                }
             }
         }
     }
@@ -1342,6 +1362,15 @@ mod shot {
         app.rooms.push(RoomEntry { dm: true, ..mk("!dm1:x", "Ana", None, 2) });
         app.rooms.push(RoomEntry { dm: true, ..mk("!dm2:x", "Sam", None, 0) });
         app.rooms.push(RoomEntry { invite: Some("Riley".into()), ..mk("!i:x", "Book club", None, 0) });
+        if let Ok(clip) = std::env::var("VIDEO") {
+            let path = std::path::PathBuf::from(clip);
+            let probe = crate::video::probe(&path).expect("probe");
+            app.on_video_ready("6".into(), Ok((path, probe)));
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            if std::env::var("VIDEO_PAUSE").is_ok() {
+                app.pause_videos();
+            }
+        }
         if let Ok(d) = std::env::var("ROOM_DIALOG") {
             app.room_ui.open(match d.as_str() {
                 "join" => room_ui::RoomDialog::Join(String::new()),
