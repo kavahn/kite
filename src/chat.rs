@@ -107,6 +107,7 @@ impl App {
             || self.chat.lightbox.is_some()
             || self.go_live_open
             || self.settings_open
+            || self.room_modal_open()
     }
 
     /// Upload a file now, or ask first if it's over the limit.
@@ -972,7 +973,7 @@ impl App {
         egui::Window::new(RichText::new("Delete message?").strong().size(16.0))
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).constrain(true).movable(true)
             .fixed_size(Vec2::new(360.0, 0.0))
             .frame(egui::Frame::window(&ctx.global_style()).inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
@@ -1004,7 +1005,7 @@ impl App {
         egui::Window::new(RichText::new("This file is over the upload limit").strong().size(16.0))
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).constrain(true).movable(true)
             .fixed_size(Vec2::new(440.0, 0.0))
             .frame(egui::Frame::window(&ctx.global_style()).inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
@@ -1317,6 +1318,9 @@ mod shot {
             encrypted: true,
             in_call: vec![],
             bridge: None,
+            dm: false,
+            invite: None,
+            topic: Some("Anything goes".into()),
         }];
         let mk = |id: &str, name: &str, bridge: Option<&str>, unread: u64| RoomEntry {
             id: OwnedRoomId::try_from(id).unwrap(),
@@ -1327,11 +1331,31 @@ mod shot {
             encrypted: true,
             in_call: vec![],
             bridge: bridge.map(Into::into),
+            dm: false,
+            invite: None,
+            topic: None,
         };
         app.rooms.push(mk("!b:x", "memes", None, 3));
         app.rooms.push(mk("!c:x", "Alex (Discord)", Some("Discord"), 1));
         app.rooms.push(mk("!d:x", "Family", Some("WhatsApp"), 0));
         app.rooms.push(mk("!e:x", "Jordan", Some("Signal"), 0));
+        app.rooms.push(RoomEntry { dm: true, ..mk("!dm1:x", "Ana", None, 2) });
+        app.rooms.push(RoomEntry { dm: true, ..mk("!dm2:x", "Sam", None, 0) });
+        app.rooms.push(RoomEntry { invite: Some("Riley".into()), ..mk("!i:x", "Book club", None, 0) });
+        if let Ok(d) = std::env::var("ROOM_DIALOG") {
+            app.room_ui.open(match d.as_str() {
+                "join" => room_ui::RoomDialog::Join(String::new()),
+                "dm" => room_ui::RoomDialog::NewDm("ana".into()),
+                "invite" => room_ui::RoomDialog::Invite { room: rid.clone(), name: "general".into(), input: String::new() },
+                _ => room_ui::RoomDialog::Create(crate::rooms::NewRoom { name: "movie night".into(), ..Default::default() }),
+            });
+            if d == "dm" {
+                app.room_ui.on_search(
+                    "ana".into(),
+                    vec![crate::rooms::UserHit { user_id: "@ana:talk.example".into(), name: "Ana".into() }],
+                );
+            }
+        }
         app.rooms.push(RoomEntry { kind: RoomKind::Space, name: "Game Night".into(), ..mk("!s:x", "", None, 0) });
         app.rooms.push(mk("!f:x", "Weekend plans and other very long room names", None, 12));
         let vid = OwnedRoomId::try_from("!v:x").unwrap();
@@ -1463,7 +1487,7 @@ mod shot {
         let hover = Pos2::new(700.0, std::env::var("HOVER_Y").ok().and_then(|v| v.parse().ok()).unwrap_or(330.0));
         let mut textures: HashMap<TextureId, (usize, usize, Vec<Color32>)> = HashMap::new();
         let mut last = None;
-        let passes = if settings_tab.is_some() || login { 16 } else { 4 };
+        let passes = if settings_tab.is_some() || login || std::env::var("ROOM_DIALOG").is_ok() { 16 } else { 4 };
         for pass in 0..passes {
             let mut input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32))),
@@ -1529,6 +1553,7 @@ mod shot {
                 app.main_area(ui);
                 app.chat_overlays(ui.ctx());
                 app.settings_dialog(ui.ctx());
+                app.room_dialogs(ui.ctx());
             });
             let mut out = out;
             for (id, delta) in std::mem::take(&mut out.textures_delta.set).into_iter().flat_map(|(id, ds)| ds.into_iter().map(move |d| (id, d))) {

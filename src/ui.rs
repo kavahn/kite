@@ -32,6 +32,8 @@ use crate::{
 mod chat;
 #[path = "settings.rs"]
 mod settings;
+#[path = "room_ui.rs"]
+mod room_ui;
 
 /// Background enumeration of screens/windows with thumbnails for the Go Live dialog.
 struct Picker {
@@ -197,6 +199,7 @@ pub struct App {
     theater: bool,
 
     go_live_open: bool,
+    room_ui: room_ui::RoomUi,
     update: Option<crate::types::UpdateState>,
     /// "Later" was clicked on the update bar.
     update_hidden: bool,
@@ -274,6 +277,7 @@ impl App {
             call_chat: false,
             theater: false,
             go_live_open: false,
+            room_ui: Default::default(),
             update: None,
             update_hidden: false,
             update_installing: false,
@@ -369,9 +373,14 @@ impl App {
             Ev::Rooms(r) => self.rooms = r,
             Ev::Bridges(b) => self.settings.bridges = Some(b),
             Ev::Update(u) => self.update = Some(u),
+            Ev::UserSearch { term, hits } => self.room_ui.on_search(term, hits),
+            Ev::RoomActionDone(r) => self.room_ui.on_done(r),
             Ev::Select(room) => {
                 self.selected = Some(room.clone());
-                self.space_filter = None;
+                // Stay in the current space if the room is in it.
+                if !self.visible_rooms().iter().any(|r| r.id == room) {
+                    self.space_filter = None;
+                }
                 self.settings_open = false;
                 self.send(Cmd::OpenRoom(room));
             }
@@ -598,12 +607,20 @@ impl App {
         match &self.space_filter {
             Some(space) => {
                 let ids = self.room(space).map(|s| s.children.clone()).unwrap_or_default();
-                self.rooms.iter().filter(|r| ids.contains(&r.id) && r.kind != RoomKind::Space).cloned().collect()
+                self.rooms
+                    .iter()
+                    .filter(|r| ids.contains(&r.id) && r.kind != RoomKind::Space && r.invite.is_none())
+                    .cloned()
+                    .collect()
             }
             None => {
                 let in_space: HashSet<&OwnedRoomId> =
                     self.rooms.iter().filter(|r| r.kind == RoomKind::Space).flat_map(|s| s.children.iter()).collect();
-                self.rooms.iter().filter(|r| r.kind != RoomKind::Space && !in_space.contains(&r.id)).cloned().collect()
+                self.rooms
+                    .iter()
+                    .filter(|r| r.kind != RoomKind::Space && r.invite.is_none() && !in_space.contains(&r.id))
+                    .cloned()
+                    .collect()
             }
         }
     }
@@ -634,18 +651,48 @@ impl App {
 
             egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                 ui.add_space(8.0);
+                let home = self.space_filter.is_none();
+                if home {
+                    let invites: Vec<RoomEntry> =
+                        self.rooms.iter().filter(|r| r.invite.is_some() && r.kind != RoomKind::Space).cloned().collect();
+                    self.invite_rows(ui, &invites);
+                }
                 let rooms = self.visible_rooms();
+                let (dms, rooms): (Vec<RoomEntry>, Vec<RoomEntry>) = rooms.into_iter().partition(|r| r.dm && home);
                 let (voice, text): (Vec<RoomEntry>, Vec<RoomEntry>) =
                     rooms.into_iter().partition(|r| r.kind == RoomKind::Video || !r.in_call.is_empty());
-                if !text.is_empty() {
-                    egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 4, bottom: 6 }).show(ui, |ui| theme::section_label(ui, "Rooms"));
-                    for r in &text {
+                if home {
+                    if room_ui::section_header(ui, "Direct messages", Some("New message")) {
+                        self.room_ui.open(room_ui::RoomDialog::NewDm(String::new()));
+                    }
+                    for r in &dms {
                         self.channel_row(ui, r);
+                    }
+                    if dms.is_empty() {
+                        egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 0, bottom: 2 }).show(ui, |ui| {
+                            ui.label(RichText::new("No direct messages yet").small().color(pal().text_faint));
+                        });
                     }
                     ui.add_space(14.0);
                 }
+                let space = self.space_filter.clone();
+                if let Some(plus) = room_ui::section_header_resp(ui, "Rooms", Some("Create or join a room")) {
+                    egui::Popup::menu(&plus).show(|ui| {
+                        ui.set_min_width(180.0);
+                        if ui.button("Create a room…").clicked() {
+                            self.room_ui.open(room_ui::RoomDialog::Create(crate::rooms::NewRoom { space: space.clone(), ..Default::default() }));
+                        }
+                        if ui.button("Join a room…").clicked() {
+                            self.room_ui.open(room_ui::RoomDialog::Join(String::new()));
+                        }
+                    });
+                }
+                for r in &text {
+                    self.channel_row(ui, r);
+                }
+                ui.add_space(14.0);
                 if !voice.is_empty() {
-                    egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 4, bottom: 6 }).show(ui, |ui| theme::section_label(ui, "Voice & video"));
+                    room_ui::section_header(ui, "Voice & video", None);
                     for r in &voice {
                         self.channel_row(ui, r);
                         self.voice_members(ui, r);
@@ -680,6 +727,7 @@ impl App {
         let voice = r.kind == RoomKind::Video || !r.in_call.is_empty();
         let icon = match &r.bridge {
             _ if voice => Icon::Speaker,
+            None if r.dm => Icon::User,
             Some(net) => crate::bridges::icon_for(net),
             None => Icon::Hash,
         };
@@ -706,10 +754,13 @@ impl App {
                 self.send(Cmd::JoinCall(r.id.clone()));
             }
         }
-        match &r.bridge {
-            Some(net) => resp.on_hover_text(format!("{} · bridged from {net}", r.name)),
-            None => resp.on_hover_text(&r.name),
+        self.room_menu(&resp, r);
+        let tip = match (&r.bridge, &r.topic) {
+            (Some(net), _) => format!("{} · bridged from {net}", r.name),
+            (None, Some(t)) if !t.is_empty() => format!("{}\n{t}", r.name),
+            _ => r.name.clone(),
         };
+        resp.on_hover_text(tip);
     }
 
     fn voice_members(&mut self, ui: &mut egui::Ui, r: &RoomEntry) {
@@ -1357,7 +1408,7 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).constrain(true).movable(true)
             .fixed_size(Vec2::new(width, 0.0))
             .frame(egui::Frame::window(&ctx.global_style()).inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
@@ -1642,6 +1693,7 @@ impl eframe::App for App {
         self.main_area(ui);
         self.go_live_dialog(&ctx);
         self.settings_dialog(&ctx);
+        self.room_dialogs(&ctx);
         self.popout_windows(&ctx);
         self.chat_overlays(&ctx);
         self.error_toasts(&ctx);

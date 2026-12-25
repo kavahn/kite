@@ -13,6 +13,7 @@ mod icons;
 mod markdown;
 mod media;
 mod screen;
+mod rooms;
 mod rtc;
 mod session;
 mod shared;

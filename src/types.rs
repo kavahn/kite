@@ -49,6 +49,15 @@ pub enum Cmd {
     CheckBridges,
     /// Look for a newer release (`manual`: report "up to date" and errors too).
     CheckUpdate { manual: bool },
+    CreateRoom(crate::rooms::NewRoom),
+    /// Room address, id or matrix.to link.
+    JoinRoom(String),
+    /// Matrix ID (or bare name on your own server).
+    StartDm(String),
+    Invite { room: OwnedRoomId, user: String },
+    AnswerInvite { room: OwnedRoomId, accept: bool },
+    LeaveRoom(OwnedRoomId),
+    SearchUsers(String),
     InstallUpdate(crate::update::UpdateInfo),
     /// Send a command to a bridge bot in our private chat with it (created if needed), then
     /// switch to that chat.
@@ -73,6 +82,9 @@ pub enum Ev {
     Picked { room: OwnedRoomId, paths: Vec<std::path::PathBuf> },
     Bridges(Vec<crate::bridges::Status>),
     Update(UpdateState),
+    UserSearch { term: String, hits: Vec<crate::rooms::UserHit> },
+    /// A room action finished (shown in the dialog that started it).
+    RoomActionDone(Result<String, String>),
     /// Show this room (e.g. the chat with a bridge bot we just messaged).
     Select(OwnedRoomId),
 }
@@ -98,6 +110,11 @@ pub struct RoomEntry {
     pub in_call: Vec<CallMember>,
     /// Bridged network (from `m.bridge` / `uk.half-shot.bridge` state), e.g. "Discord".
     pub bridge: Option<String>,
+    /// A direct chat (`m.direct`).
+    pub dm: bool,
+    /// We're invited but haven't joined: who invited us (if known).
+    pub invite: Option<String>,
+    pub topic: Option<String>,
 }
 
 #[derive(Debug, Clone)]

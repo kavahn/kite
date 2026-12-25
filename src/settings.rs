@@ -600,7 +600,7 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).constrain(true).movable(true)
             .fixed_size(size)
             .frame(egui::Frame::window(&ctx.global_style()).inner_margin(Margin::same(16)))
             .show(ctx, |ui| {

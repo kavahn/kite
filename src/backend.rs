@@ -113,6 +113,84 @@ pub async fn run(
                 session::clear();
                 ev.send(Ev::NeedLogin { error: None });
             }
+            Cmd::CreateRoom(spec) => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    match crate::rooms::create(&client, spec).await {
+                        Ok(id) => {
+                            ev.send(Ev::RoomActionDone(Ok("Room created".into())));
+                            ev.send(Ev::Rooms(room_entries(&client).await));
+                            ev.send(Ev::Select(id));
+                        }
+                        Err(e) => ev.send(Ev::RoomActionDone(Err(format!("{e:#}")))),
+                    }
+                });
+            }
+            Cmd::JoinRoom(addr) => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    match crate::rooms::join(&client, &addr).await {
+                        Ok(id) => {
+                            ev.send(Ev::RoomActionDone(Ok("Joined".into())));
+                            ev.send(Ev::Rooms(room_entries(&client).await));
+                            ev.send(Ev::Select(id));
+                        }
+                        Err(e) => ev.send(Ev::RoomActionDone(Err(format!("{e:#}")))),
+                    }
+                });
+            }
+            Cmd::StartDm(user) => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    match crate::rooms::start_dm(&client, &user).await {
+                        Ok(id) => {
+                            ev.send(Ev::RoomActionDone(Ok("Chat started".into())));
+                            ev.send(Ev::Rooms(room_entries(&client).await));
+                            ev.send(Ev::Select(id));
+                        }
+                        Err(e) => ev.send(Ev::RoomActionDone(Err(format!("{e:#}")))),
+                    }
+                });
+            }
+            Cmd::Invite { room, user } => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    ev.send(Ev::RoomActionDone(match crate::rooms::invite(&client, &room, &user).await {
+                        Ok(uid) => Ok(format!("Invited {uid}")),
+                        Err(e) => Err(format!("{e:#}")),
+                    }));
+                });
+            }
+            Cmd::AnswerInvite { room, accept } => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    match crate::rooms::answer_invite(&client, &room, accept).await {
+                        Ok(()) => {
+                            ev.send(Ev::Rooms(room_entries(&client).await));
+                            if accept {
+                                ev.send(Ev::Select(room));
+                            }
+                        }
+                        Err(e) => ev.error(format!("Couldn't answer the invite: {e:#}")),
+                    }
+                });
+            }
+            Cmd::LeaveRoom(room) => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    match crate::rooms::leave(&client, &room).await {
+                        Ok(()) => ev.send(Ev::Rooms(room_entries(&client).await)),
+                        Err(e) => ev.error(format!("Couldn't leave: {e:#}")),
+                    }
+                });
+            }
+            Cmd::SearchUsers(term) => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    let hits = crate::rooms::search_users(&client, &term).await;
+                    ev.send(Ev::UserSearch { term, hits });
+                });
+            }
             Cmd::CheckUpdate { manual } => {
                 tokio::spawn(async move {
                     use crate::types::UpdateState as U;
@@ -474,9 +552,11 @@ async fn display_name(room: &Room, user_id: &str) -> String {
 pub async fn room_entries(client: &Client) -> Vec<RoomEntry> {
     let mut out = Vec::new();
     for room in client.rooms() {
-        if room.state() != RoomState::Joined {
-            continue;
-        }
+        let invite = match room.state() {
+            RoomState::Joined => None,
+            RoomState::Invited => Some(crate::rooms::inviter_name(&room).await.unwrap_or_default()),
+            _ => continue,
+        };
         let name = match room.display_name().await {
             Ok(n) => n.to_string(),
             Err(_) => room.room_id().to_string(),
@@ -525,6 +605,9 @@ pub async fn room_entries(client: &Client) -> Vec<RoomEntry> {
             encrypted: room.encryption_state().is_encrypted(),
             in_call,
             bridge,
+            dm: room.is_direct().await.unwrap_or(false),
+            invite,
+            topic: room.topic(),
         });
     }
     out.sort_by_key(|r| r.name.to_lowercase());
