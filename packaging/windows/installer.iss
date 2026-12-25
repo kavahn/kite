@@ -1,5 +1,7 @@
 ; Inno Setup script: per-user install (no admin prompt), Start menu entry, uninstaller.
 ; Built in CI with: iscc /DVersion=x.y.z packaging\windows\installer.iss
+; Kite's updater runs it with /SILENT /SUPPRESSMSGBOXES /NORESTART; the [Run] entry then
+; starts the new version (no skipifsilent on purpose).
 
 #ifndef Version
   #define Version "0.0.0"
@@ -16,7 +18,11 @@ DefaultGroupName=Kite
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\..\dist
-OutputBaseFilename=Kite-{#Version}-setup
+OutputBaseFilename=Kite-setup
+VersionInfoVersion={#Version}
+VersionInfoProductName=Kite
+CloseApplications=yes
+RestartApplications=no
 SetupIconFile=..\..\assets\icons\app.ico
 UninstallDisplayIcon={app}\kite.exe
 Compression=lzma2/max
@@ -36,4 +42,4 @@ Name: "{group}\Kite"; Filename: "{app}\kite.exe"
 Name: "{userdesktop}\Kite"; Filename: "{app}\kite.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\kite.exe"; Description: "Start Kite"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\kite.exe"; Description: "Start Kite"; Flags: nowait postinstall

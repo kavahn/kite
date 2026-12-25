@@ -249,6 +249,22 @@ pub fn chip(ui: &mut Ui, selected: bool, text: &str) -> Response {
     )
 }
 
+/// One line of text cut to `max_w`, ending in "…" when it doesn't fit.
+pub fn one_line(p: &egui::Painter, text: &str, font: FontId, color: Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping { max_width: max_w.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    p.layout_job(job)
+}
+
+/// A label that ends in "…" instead of overflowing, limited to `max_w`.
+pub fn label_fit(ui: &mut Ui, text: RichText, max_w: f32) -> Response {
+    ui.scope(|ui| {
+        ui.set_max_width(max_w.max(20.0));
+        ui.add(egui::Label::new(text).truncate())
+    })
+    .inner
+}
+
 pub fn section_label(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text.to_uppercase()).small().strong().color(pal().text_muted));
 }

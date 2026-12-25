@@ -1294,6 +1294,9 @@ mod shot {
         if let Ok(t) = std::env::var("THEME") {
             prefs.theme.name = t;
         }
+        if let Some(w) = std::env::var("SIDEBAR_W").ok().and_then(|v| v.parse().ok()) {
+            prefs.sidebar_width = w;
+        }
         let mut app = App::build(&ctx, cmd, ev, Media::new(), shared.clone(), prefs);
         let login = std::env::var("LOGIN").is_ok();
         let rid = OwnedRoomId::try_from("!r:x").unwrap();
@@ -1323,6 +1326,34 @@ mod shot {
         app.rooms.push(mk("!d:x", "Family", Some("WhatsApp"), 0));
         app.rooms.push(mk("!e:x", "Jordan", Some("Signal"), 0));
         app.rooms.push(RoomEntry { kind: RoomKind::Space, name: "Game Night".into(), ..mk("!s:x", "", None, 0) });
+        app.rooms.push(mk("!f:x", "Weekend plans and other very long room names", None, 12));
+        let vid = OwnedRoomId::try_from("!v:x").unwrap();
+        app.rooms.push(RoomEntry {
+            kind: RoomKind::Video,
+            in_call: vec![crate::types::CallMember { user_id: "@sam:x".into(), device_id: "A".into(), name: "Sam".into() }],
+            ..mk("!v:x", "Hangout lounge", None, 0)
+        });
+        if std::env::var("CALL").is_ok() {
+            app.call.room = Some(vid.clone());
+            app.call.phase = CallPhase::Connected;
+            let part = |id: &str, name: &str, speaking: bool, muted: bool, sharing: bool, local: bool| crate::types::CallParticipant {
+                identity: id.into(),
+                name: name.into(),
+                speaking,
+                muted,
+                sharing,
+                has_screen_audio: false,
+                has_camera: false,
+                screen_stopped: false,
+                camera_stopped: false,
+                is_local: local,
+            };
+            app.call.participants = vec![
+                part("me", "kavahn", false, false, false, true),
+                part("sam", "Sam", true, false, true, false),
+                part("al", "Alexandria the Great", false, true, false, false),
+            ];
+        }
         app.selected = Some(rid.clone());
         let t0 = chrono::Local::now().timestamp_millis() as u64 - 3_600_000;
         let mut items = vec![

@@ -91,6 +91,8 @@ struct Prefs {
     video: settings::VideoPrefs,
     camera: crate::camera::CameraSettings,
     theme: crate::themes::ThemeChoice,
+    /// Width of the room list, set by dragging its edge.
+    pub(crate) sidebar_width: f32,
 }
 
 impl Default for Prefs {
@@ -110,9 +112,13 @@ impl Default for Prefs {
             video: Default::default(),
             camera: Default::default(),
             theme: Default::default(),
+            sidebar_width: SIDEBAR_DEFAULT,
         }
     }
 }
+
+const SIDEBAR_DEFAULT: f32 = 264.0;
+const SIDEBAR_RANGE: std::ops::RangeInclusive<f32> = 224.0..=440.0;
 
 fn prefs_path() -> std::path::PathBuf {
     crate::session::data_dir().join("prefs.json")
@@ -588,16 +594,23 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("channels").exact_size(248.0).resizable(false).frame(panel_frame(pal().sidebar, 0)).show(ui, |ui| {
+        let start = self.prefs.sidebar_width.clamp(*SIDEBAR_RANGE.start(), *SIDEBAR_RANGE.end());
+        let panel = egui::Panel::left("channels")
+            .resizable(true)
+            .default_size(start)
+            .size_range(SIDEBAR_RANGE)
+            .frame(panel_frame(pal().sidebar, 0))
+            .show(ui, |ui| {
             let title = self
                 .space_filter
                 .as_ref()
                 .and_then(|s| self.room(s))
                 .map(|s| s.name.clone())
                 .unwrap_or_else(|| "Home".into());
-            egui::Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin::symmetric(16, 14)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(title).strong().size(15.0).color(pal().text_strong));
+                let w = ui.available_width();
+                theme::label_fit(ui, RichText::new(title).strong().size(15.0).color(pal().text_strong), w);
             });
             let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
             ui.painter().rect_filled(r, 0.0, pal().rail);
@@ -610,14 +623,14 @@ impl App {
                 let (voice, text): (Vec<RoomEntry>, Vec<RoomEntry>) =
                     rooms.into_iter().partition(|r| r.kind == RoomKind::Video || !r.in_call.is_empty());
                 if !text.is_empty() {
-                    egui::Frame::new().inner_margin(Margin::symmetric(16, 4)).show(ui, |ui| theme::section_label(ui, "Rooms"));
+                    egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 4, bottom: 6 }).show(ui, |ui| theme::section_label(ui, "Rooms"));
                     for r in &text {
                         self.channel_row(ui, r);
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(14.0);
                 }
                 if !voice.is_empty() {
-                    egui::Frame::new().inner_margin(Margin::symmetric(16, 4)).show(ui, |ui| theme::section_label(ui, "Voice & video"));
+                    egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 4, bottom: 6 }).show(ui, |ui| theme::section_label(ui, "Voice & video"));
                     for r in &voice {
                         self.channel_row(ui, r);
                         self.voice_members(ui, r);
@@ -627,15 +640,22 @@ impl App {
                     ui.add_space(20.0);
                     ui.vertical_centered(|ui| ui.label(RichText::new("Syncing rooms…").color(pal().text_muted)));
                 }
+                ui.add_space(8.0);
             });
         });
+        // Remember the width once the drag is over.
+        let w = panel.response.rect.width();
+        if (w - self.prefs.sidebar_width).abs() > 0.5 && !ui.input(|i| i.pointer.any_down()) {
+            self.prefs.sidebar_width = w;
+            self.save_prefs();
+        }
     }
 
     fn channel_row(&mut self, ui: &mut egui::Ui, r: &RoomEntry) {
         let sel = self.selected.as_ref() == Some(&r.id);
         let width = ui.available_width() - 16.0;
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
-        let row = Rect::from_min_size(rect.min + Vec2::new(8.0, 1.0), Vec2::new(width, 28.0));
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+        let row = Rect::from_min_size(rect.min + Vec2::new(8.0, 1.0), Vec2::new(width, 30.0));
         let p = ui.painter();
         if sel {
             p.rect_filled(row, CornerRadius::same(4), pal().selected);
@@ -660,10 +680,9 @@ impl App {
             p.galley(br.center() - g.size() / 2.0, g, pal().on_accent);
             x_right -= w + 6.0;
         }
-        let name_rect = Rect::from_min_max(row.min + Vec2::new(30.0, 0.0), Pos2::new(x_right, row.max.y));
-        let galley = p.layout(r.name.clone(), egui::FontId::proportional(14.0), color, f32::INFINITY);
-        let painter = p.with_clip_rect(name_rect);
-        painter.galley(Pos2::new(name_rect.left(), row.center().y - galley.size().y / 2.0), galley, color);
+        let name_rect = Rect::from_min_max(row.min + Vec2::new(32.0, 0.0), Pos2::new(x_right - 4.0, row.max.y));
+        let galley = theme::one_line(p, &r.name, egui::FontId::proportional(14.0), color, name_rect.width());
+        p.galley(Pos2::new(name_rect.left(), row.center().y - galley.size().y / 2.0), galley, color);
         if resp.clicked() {
             self.selected = Some(r.id.clone());
             self.send(Cmd::OpenRoom(r.id.clone()));
@@ -696,7 +715,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(38.0);
                 theme::avatar(ui, &seed, &name, 20.0, speaking);
-                ui.label(RichText::new(&name).color(if speaking { pal().text_strong } else { pal().text_muted }));
+                let reserve = if sharing { 46.0 } else { 0.0 } + if muted { 22.0 } else { 0.0 } + 16.0;
+                let max = ui.available_width() - reserve;
+                theme::label_fit(ui, RichText::new(&name).color(if speaking { pal().text_strong } else { pal().text_muted }), max);
                 if sharing {
                     theme::live_badge(ui);
                 }
@@ -708,19 +729,27 @@ impl App {
     }
 
     fn user_panel(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("user_panel").resizable(false).frame(panel_frame(pal().panel, 8)).show(ui, |ui| {
+        egui::Panel::bottom("user_panel")
+            .resizable(false)
+            .frame(egui::Frame::new().fill(pal().panel).inner_margin(Margin::symmetric(12, 10)))
+            .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
             if self.in_call() {
                 let room_name =
                     self.call.room.as_ref().and_then(|r| self.room(r)).map(|r| r.name.clone()).unwrap_or_default();
                 ui.horizontal(|ui| {
+                    let text_w = ui.available_width() - 40.0;
                     ui.vertical(|ui| {
+                        ui.set_max_width(text_w);
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         let (txt, col) = match self.call.phase {
                             CallPhase::Joining => ("Connecting", pal().yellow),
                             CallPhase::Leaving => ("Disconnecting", pal().yellow),
                             _ => ("Voice connected", pal().green),
                         };
                         ui.label(RichText::new(txt).strong().color(col));
-                        if ui.link(RichText::new(&room_name).small().color(pal().text_muted)).clicked() {
+                        let link = ui.add(egui::Label::new(RichText::new(&room_name).small().color(pal().text_muted)).truncate().sense(Sense::click()));
+                        if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             self.selected = self.call.room.clone();
                         }
                         self.connection_line(ui);
@@ -738,9 +767,15 @@ impl App {
                     {
                         self.toggle_camera();
                     }
-                    let w = (ui.available_width() - 8.0) / 2.0;
-                    let (share_icon, share_txt) =
-                        if self.call.sharing { (Icon::Stop, "Stop stream") } else { (Icon::Screen, "Share screen") };
+                    let gap = ui.spacing().item_spacing.x;
+                    let w = ((ui.available_width() - 2.0 * gap) / 2.0).floor();
+                    let roomy = w >= 118.0;
+                    let (share_icon, share_txt) = match (self.call.sharing, roomy) {
+                        (true, true) => (Icon::Stop, "Stop stream"),
+                        (true, false) => (Icon::Stop, "Stop"),
+                        (false, true) => (Icon::Screen, "Share screen"),
+                        (false, false) => (Icon::Screen, "Share"),
+                    };
                     let share = theme::icon_text_button(
                         ui,
                         share_icon,
@@ -773,9 +808,13 @@ impl App {
                 let (uid, dev) = self.me.clone().unwrap_or_default();
                 let local = uid.trim_start_matches('@').split(':').next().unwrap_or("").to_owned();
                 let speaking = self.in_call() && *self.media.mic_level.lock() > 0.08;
-                theme::avatar(ui, &uid, &local, 30.0, speaking);
+                theme::avatar(ui, &uid, &local, 32.0, speaking);
+                // Leave room for the three buttons on the right.
+                let text_w = ui.available_width() - 3.0 * 32.0 - 3.0 * ui.spacing().item_spacing.x - 4.0;
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&local).strong().color(pal().text_strong));
+                    ui.set_max_width(text_w);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.add(egui::Label::new(RichText::new(&local).strong().color(pal().text_strong)).truncate());
                     let (icon, txt, col) = match self.verified {
                         Some(true) => (Some(Icon::Check), dev.clone(), pal().text_faint),
                         Some(false) => (Some(Icon::Warn), "unverified".to_string(), pal().yellow),
@@ -786,7 +825,7 @@ impl App {
                         if let Some(i) = icon {
                             theme::icon_label(ui, i, 11.0, col);
                         }
-                        ui.label(RichText::new(txt).small().color(col));
+                        ui.add(egui::Label::new(RichText::new(txt).small().color(col)).truncate());
                     });
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
