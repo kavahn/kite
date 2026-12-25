@@ -286,13 +286,15 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         super::install_fallback_fonts(&ctx);
         let mut ok = false;
-        let _ = ctx.run_pass(Default::default(), |ctx| {
+        let mut out = ctx.run_pass(Default::default(), |ctx| {
             ctx.fonts_mut(|f| {
                 let id = eframe::egui::FontId::proportional(14.0);
                 // ✔ (U+2714), 中 (CJK), ★ (U+2605)
                 ok = ['✔', '中', '★'].iter().all(|c| f.has_glyph(&id, *c));
             });
         });
+        out.textures_delta.clear();
         assert!(ok || !std::path::Path::new("/usr/share/fonts/noto").exists());
     }
 }
+

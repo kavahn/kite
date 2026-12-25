@@ -3,12 +3,16 @@
 mod audio;
 mod backend;
 mod call;
+mod files;
 mod icons;
+mod markdown;
 mod media;
 mod screen;
 mod rtc;
 mod session;
+mod shared;
 mod theme;
+mod timeline;
 mod types;
 mod ui;
 
@@ -44,14 +48,17 @@ fn main() -> eframe::Result<()> {
     let handle = rt.handle().clone();
     let media = media::Media::new();
     let media_ui = media.clone();
+    let shared = shared::Shared::new();
+    let shared_ui = shared.clone();
     let result = eframe::run_native(
         "matrix-client",
         options,
         Box::new(move |cc| {
             let ev = backend::EvSender::new(ev_tx, cc.egui_ctx.clone());
             let _ = media.ctx.set(cc.egui_ctx.clone());
-            handle.spawn(backend::run(cmd_rx, ev, media));
-            Ok(Box::new(ui::App::new(cc, cmd_tx, ev_rx, media_ui)))
+            let _ = shared.ctx.set(cc.egui_ctx.clone());
+            handle.spawn(backend::run(cmd_rx, ev, media, shared));
+            Ok(Box::new(ui::App::new(cc, cmd_tx, ev_rx, media_ui, shared_ui)))
         }),
     );
     // Let in-flight leave requests finish.

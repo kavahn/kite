@@ -47,6 +47,12 @@ encoder. **Not tested on Windows yet.**
 |---|---|---|
 | 1 | Password login, persisted session, sync | ✅ builds and runs; needs your login to verify end-to-end |
 | 1 | Room and space list (space rail, rooms per space), history, sending | ✅ |
+| 4 | Rich timeline: markdown, replies, edits (↑ edits your last message), deletes, reactions with colour emoji, typing indicators, read receipts, day dividers | ⚠️ builds, renders in an offscreen test; **not yet tested on a live server** |
+| 4 | Inline images (click for full size), video/audio/file cards with Save and Open, stickers | ⚠️ same |
+| 4 | Link embeds (title, description, image), fetched by your homeserver | ⚠️ needs `url_preview_enabled` on the server |
+| 4 | Uploads: attach button, drag and drop, paste an image; progress and cancel; encrypted in encrypted rooms | ⚠️ same |
+| 4 | Upload size check: asks before files over 1 GB (changeable in Settings), "Upload anyway" to bypass | ✅ |
+| 4 | Files bigger than one upload allows are split into parts (see below) | ⚠️ same |
 | 1 | E2EE send/receive; verify this session with your recovery key (Settings) | ✅ |
 | 1 | Desktop notifications for new messages (when unfocused or in another room) | ✅ |
 | 1 | Bridged rooms are labelled with their network (`m.bridge` state) | ✅ |
@@ -105,6 +111,47 @@ Everything here comes from reading Element Call v0.30.2 (`sdk/`), matrix-js-sdk 
 - Libwebrtc's PipeWire capturer decides the capture frame rate. The client asks for frames at the
   rate you choose.
 
+### Files, images and embeds
+- **Attach** with the ⊕ button, drag files onto the window, or paste an image (Ctrl+V).
+- Files over the limit in Settings (1 GB by default) ask first; **Upload anyway** sends them.
+- Everything is stored in your homeserver's media repository on your own server. In encrypted rooms
+  files are encrypted before they leave this computer (AES-256-CTR, the Matrix attachment format).
+- **Big files:** Cloudflare refuses any single request over 100 MB, and Synapse has its own
+  `max_upload_size`. Files bigger than one upload may be are encrypted as one stream and sent in
+  parts (at most 90 MiB each). The message points at the first part and lists all of them under
+  `com.kavahn.parts`. Only this app can put them back together; Element fetches the first part,
+  fails the hash check and says so, rather than saving a broken file. Files that fit in one upload
+  are ordinary Matrix attachments every client opens.
+- **Downloads** go to your Downloads folder and never replace an existing file. Names from other
+  people are cleaned (no paths, no reserved Windows names). **Open** is only offered for media,
+  documents and archives, never for programs or scripts. Encrypted downloads are checked against
+  their hash, and a file that fails is deleted.
+- **Link embeds** come from the server (`/_matrix/client/v1/media/preview_url`), so the linked site
+  never sees your IP. Synapse has them off by default (see the server settings below).
+- Messages are rendered from their plain-text markdown, never from HTML, and only `http(s)` and
+  `mailto` links open.
+
+#### Server settings that help (Synapse `homeserver.yaml`)
+```yaml
+# Link embeds. Synapse refuses to start without the blacklist when previews are on.
+url_preview_enabled: true
+url_preview_ip_range_blacklist:
+  - '127.0.0.0/8'
+  - '10.0.0.0/8'
+  - '172.16.0.0/12'
+  - '192.168.0.0/16'
+  - '100.64.0.0/10'
+  - '169.254.0.0/16'
+  - '::1/128'
+  - 'fe80::/10'
+  - 'fc00::/7'
+# Largest single upload. Cloudflare caps requests at 100 MB, so ~95M is the useful maximum;
+# files up to this size open in every client, bigger ones are split.
+max_upload_size: 95M
+```
+
+Emoji images are [Twemoji](https://github.com/jdecked/twemoji) (CC-BY 4.0), via `twemoji-assets`.
+
 ### Bridges (Discord, Telegram, WhatsApp…)
 Other networks reach Matrix through bridges that run on the homeserver (for example
 mautrix-discord). This client doesn't change the server. Once a bridge is set up, its rooms appear
@@ -115,7 +162,12 @@ here like any other room, labelled with the network name.
 | File | What |
 |---|---|
 | `src/main.rs` | tokio runtime, eframe window |
-| `src/backend.rs` | Matrix client, sync, history, sending, room list |
+| `src/backend.rs` | Matrix client, sync, commands, room list |
+| `src/timeline.rs` | room timelines (matrix-sdk-ui): replies, edits, reactions, media → UI items |
+| `src/files.rs` | uploads (streamed, encrypted, split into parts), downloads, images, link previews |
+| `src/shared.rs` | images, previews, transfers and typing shared between backend and UI |
+| `src/markdown.rs` | message markdown rendering |
+| `src/chat.rs` | chat view: messages, composer, upload check, lightbox, reaction picker |
 | `src/session.rs` | session persistence |
 | `src/rtc.rs` | MatrixRTC membership parsing (presence) and SFU identity hashing |
 | `src/call.rs` | joining calls: transports, token, LiveKit, membership, delayed leave, E2EE keys |

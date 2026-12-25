@@ -24,8 +24,12 @@ use crate::{
     media::{Media, gain_key},
     screen::{self as screen_mod, Codec, Resolution, ShareSettings, SourceChoice, SourceEntry, SourceKind},
     theme::{self, *},
-    types::{CallParticipant, CallPhase, CallUi, Cmd, Ev, Msg, MsgKind, RoomEntry, RoomKind},
+    shared::Shared,
+    types::{CallParticipant, CallPhase, CallUi, Cmd, Ev, Msg, RoomEntry, RoomKind},
 };
+
+#[path = "chat.rs"]
+mod chat;
 
 /// Background enumeration of screens/windows with thumbnails for the Go Live dialog.
 struct Picker {
@@ -63,14 +67,6 @@ impl Drop for Picker {
 
 pub const DEFAULT_HOMESERVER: &str = "talk.kavahn.com";
 
-#[derive(Default)]
-struct Timeline {
-    msgs: Vec<Msg>,
-    seen: HashSet<String>,
-    has_more: bool,
-    loading_older: bool,
-}
-
 /// Persisted UI preferences (`prefs.json` next to the session).
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -79,11 +75,21 @@ struct Prefs {
     gains: HashMap<String, f32>,
     master: f32,
     notifications: bool,
+    /// Ask before uploading files bigger than this.
+    upload_limit_gb: f32,
+    link_previews: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { share: ShareSettings::default(), gains: HashMap::new(), master: 1.0, notifications: true }
+        Self {
+            share: ShareSettings::default(),
+            gains: HashMap::new(),
+            master: 1.0,
+            notifications: true,
+            upload_limit_gb: 1.0,
+            link_previews: true,
+        }
     }
 }
 
@@ -148,8 +154,10 @@ pub struct App {
     rooms: Vec<RoomEntry>,
     space_filter: Option<OwnedRoomId>,
     selected: Option<OwnedRoomId>,
-    timelines: HashMap<OwnedRoomId, Timeline>,
+    timelines: HashMap<OwnedRoomId, chat::RoomTimeline>,
     composer: String,
+    shared: Arc<Shared>,
+    chat: chat::ChatState,
 
     call: CallUi,
     textures: HashMap<String, Tex>,
@@ -172,10 +180,22 @@ impl App {
         cmd: UnboundedSender<Cmd>,
         ev: std::sync::mpsc::Receiver<Ev>,
         media: Arc<Media>,
+        shared: Arc<Shared>,
     ) -> Self {
-        theme::apply(&cc.egui_ctx);
         let prefs: Prefs =
             std::fs::read(prefs_path()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        Self::build(&cc.egui_ctx, cmd, ev, media, shared, prefs)
+    }
+
+    fn build(
+        ctx: &egui::Context,
+        cmd: UnboundedSender<Cmd>,
+        ev: std::sync::mpsc::Receiver<Ev>,
+        media: Arc<Media>,
+        shared: Arc<Shared>,
+        prefs: Prefs,
+    ) -> Self {
+        theme::apply(ctx);
         *media.gains.lock() = prefs.gains.clone();
         *media.master.lock() = prefs.master;
         Self {
@@ -198,6 +218,8 @@ impl App {
             selected: None,
             timelines: HashMap::new(),
             composer: String::new(),
+            shared,
+            chat: chat::ChatState::default(),
             call: CallUi::default(),
             textures: HashMap::new(),
             focused_tile: None,
@@ -249,6 +271,7 @@ impl App {
                 self.me = None;
                 self.rooms.clear();
                 self.timelines.clear();
+                self.chat = chat::ChatState::default();
                 self.selected = None;
                 self.status = "Not logged in".into();
             }
@@ -260,42 +283,29 @@ impl App {
             }
             Ev::Verified(v) => self.verified = Some(v),
             Ev::Rooms(r) => self.rooms = r,
-            Ev::History { room, msgs, older, has_more } => {
-                let tl = self.timelines.entry(room).or_default();
-                let fresh: Vec<Msg> = msgs
-                    .into_iter()
-                    .filter(|m| m.event_id.as_ref().is_none_or(|id| tl.seen.insert(id.clone())))
-                    .collect();
-                if older {
-                    tl.msgs.splice(0..0, fresh);
-                } else {
-                    tl.msgs.extend(fresh);
-                    tl.msgs.sort_by_key(|m| m.ts_ms);
+            Ev::Timeline { room, items, at_start, paginating } => {
+                if !paginating {
+                    self.chat.loading_older.remove(&room);
                 }
-                tl.has_more = has_more;
-                tl.loading_older = false;
+                let tl = self.timelines.entry(room).or_default();
+                tl.items = items;
+                tl.at_start = at_start;
+                tl.paginating = paginating;
             }
-            Ev::NewMsg { room, msg } => {
+            Ev::Notify { room, msg } => {
                 let notify = self.prefs.notifications
                     && self.me.as_ref().is_some_and(|(me, _)| me != &msg.sender)
                     && (!self.window_focused || self.selected.as_ref() != Some(&room))
                     && recent(msg.ts_ms);
-                let room_name = self.room(&room).map(|r| r.name.clone()).unwrap_or_default();
-                let tl = self.timelines.entry(room).or_default();
-                if let Some(id) = &msg.event_id {
-                    if !tl.seen.insert(id.clone()) {
-                        if let Some(old) = tl.msgs.iter_mut().find(|m| m.event_id.as_ref() == Some(id)) {
-                            if old.kind == MsgKind::Utd {
-                                *old = msg;
-                            }
-                        }
-                        return;
-                    }
-                }
                 if notify {
+                    let room_name = self.room(&room).map(|r| r.name.clone()).unwrap_or_default();
                     desktop_notify(&room_name, &msg);
                 }
-                tl.msgs.push(msg);
+            }
+            Ev::Picked { room, paths } => {
+                for p in paths {
+                    self.queue_upload(&room, p);
+                }
             }
             Ev::Call(c) => {
                 if c.phase == CallPhase::Idle && self.theater {
@@ -773,95 +783,6 @@ impl App {
         });
         let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
         ui.painter().rect_filled(r, 0.0, BG_RAIL);
-    }
-
-    fn chat_view(&mut self, ui: &mut egui::Ui, sel: &OwnedRoomId, compact: bool) {
-        let Some(room) = self.room(sel).cloned() else { return };
-        self.room_header(ui, &room, compact);
-
-        egui::Panel::bottom(format!("composer-{compact}"))
-            .resizable(false)
-            .frame(egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 4, bottom: 16 }))
-            .show(ui, |ui| {
-                egui::Frame::new()
-                    .fill(BG_INPUT)
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(14, 10))
-                    .show(ui, |ui| {
-                        let resp = ui.add(
-                            egui::TextEdit::multiline(&mut self.composer)
-                                .desired_rows(1)
-                                .frame(egui::Frame::NONE)
-                                .desired_width(f32::INFINITY)
-                                .hint_text(format!("Message {}", room.name)),
-                        );
-                        let send = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-                        if send {
-                            let body = self.composer.trim().to_owned();
-                            self.composer.clear();
-                            if !body.is_empty() {
-                                self.send(Cmd::Send { room: sel.clone(), body });
-                            }
-                        }
-                    });
-            });
-
-        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
-            let tl = self.timelines.entry(sel.clone()).or_default();
-            let mut load_older = false;
-            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false; 2]).show(ui, |ui| {
-                ui.add_space(8.0);
-                if tl.has_more {
-                    ui.vertical_centered(|ui| {
-                        if ui.add_enabled(!tl.loading_older, egui::Button::new("Load older messages")).clicked() {
-                            load_older = true;
-                        }
-                    });
-                } else if !tl.msgs.is_empty() {
-                    egui::Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
-                        ui.label(RichText::new(&room.name).size(20.0).strong().color(TEXT_STRONG));
-                        ui.label(RichText::new("Start of the room.").color(TEXT_FAINT));
-                    });
-                }
-                let mut prev: Option<(&str, u64)> = None;
-                for m in &tl.msgs {
-                    let grouped = prev.is_some_and(|(s, t)| s == m.sender && m.ts_ms.saturating_sub(t) < 7 * 60_000);
-                    let top = if grouped { 0 } else { 10 };
-                    egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top, bottom: 1 }).show(ui, |ui| {
-                        ui.horizontal_top(|ui| {
-                            if grouped {
-                                ui.add_space(44.0);
-                            } else {
-                                theme::avatar(ui, &m.sender, &m.sender_name, 36.0, false);
-                                ui.add_space(8.0);
-                            }
-                            ui.vertical(|ui| {
-                                if !grouped {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(&m.sender_name).strong().color(TEXT_STRONG)).on_hover_text(&m.sender);
-                                        ui.label(RichText::new(fmt_time(m.ts_ms)).small().color(TEXT_FAINT));
-                                    });
-                                }
-                                let text = match m.kind {
-                                    MsgKind::Emote => RichText::new(format!("* {} {}", m.sender_name, m.body)).italics(),
-                                    MsgKind::Notice => RichText::new(&m.body).color(TEXT_MUTED),
-                                    MsgKind::Utd => RichText::new(&m.body).italics().color(TEXT_FAINT),
-                                    MsgKind::Other => RichText::new(&m.body).italics().color(TEXT_MUTED),
-                                    MsgKind::Text => RichText::new(&m.body).color(TEXT),
-                                };
-                                ui.add(egui::Label::new(text).wrap().selectable(true));
-                            });
-                        });
-                    });
-                    prev = Some((m.sender.as_str(), m.ts_ms));
-                }
-                ui.add_space(8.0);
-            });
-            if load_older {
-                tl.loading_older = true;
-                self.send(Cmd::LoadOlder(sel.clone()));
-            }
-        });
     }
 
     // ───────────────────────────── call stage ─────────────────────────────
@@ -1371,6 +1292,37 @@ impl App {
                 theme::section_label(ui, "Notifications");
                 ui.checkbox(&mut self.prefs.notifications, "Desktop notifications for new messages");
                 ui.add_space(12.0);
+                theme::section_label(ui, "Files and links");
+                ui.horizontal(|ui| {
+                    ui.label("Ask before uploading files over");
+                    ui.add(egui::DragValue::new(&mut self.prefs.upload_limit_gb).range(0.01..=1000.0).speed(0.05).suffix(" GB"));
+                });
+                if let Some(max) = *self.shared.server_max_upload.lock() {
+                    let part = max.saturating_sub(64 * 1024).clamp(1024 * 1024, 90 * 1024 * 1024);
+                    ui.label(
+                        RichText::new(format!(
+                            "Your server takes up to {} per upload. Bigger files are split into parts of {} that only this app can put back together.",
+                            crate::files::human_size(max),
+                            crate::files::human_size(part)
+                        ))
+                        .small()
+                        .color(TEXT_FAINT),
+                    );
+                }
+                ui.checkbox(&mut self.prefs.link_previews, "Show link previews");
+                ui.label(
+                    RichText::new("Previews are fetched by your homeserver, so linked sites never see your IP address.")
+                        .small()
+                        .color(TEXT_FAINT),
+                );
+                if self.shared.previews_off.load(Ordering::Relaxed) {
+                    ui.label(
+                        RichText::new("Your server has link previews turned off (url_preview_enabled in Synapse).")
+                            .small()
+                            .color(YELLOW),
+                    );
+                }
+                ui.add_space(12.0);
                 theme::section_label(ui, "Encryption");
                 match self.verified {
                     Some(true) => ui.horizontal(|ui| {
@@ -1520,6 +1472,7 @@ impl eframe::App for App {
         self.main_area(ui);
         self.go_live_dialog(&ctx);
         self.settings_dialog(&ctx);
+        self.chat_overlays(&ctx);
         self.error_toasts(&ctx);
         if self.in_call() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));

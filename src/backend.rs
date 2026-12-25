@@ -1,23 +1,22 @@
 //! Async Matrix backend: owns the `matrix_sdk::Client`, runs sync and executes UI commands.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use matrix_sdk::{
     Client, LoopCtrl, Room, RoomState,
     authentication::matrix::MatrixSession,
     config::SyncSettings,
-    room::MessagesOptions,
     ruma::{
-        OwnedRoomId, UInt,
+        OwnedEventId, OwnedRoomId,
+        api::client::receipt::create_receipt::v3::ReceiptType,
         events::{
-            AnySyncMessageLikeEvent, AnySyncTimelineEvent, StateEventType, SyncMessageLikeEvent,
-            room::{
-                encrypted::OriginalSyncRoomEncryptedEvent,
-                message::{MessageType, OriginalSyncRoomMessageEvent, Relation, RoomMessageEventContent},
-            },
+            StateEventType,
+            room::message::{OriginalSyncRoomMessageEvent, Relation},
+            typing::SyncTypingEvent,
         },
     },
+    room::edit::EditedContent,
     store::RoomLoadSettings,
 };
 use tokio::sync::{Mutex, mpsc};
@@ -25,8 +24,10 @@ use tracing::{error, info, warn};
 
 use crate::{
     call::CallManager,
-    rtc, session,
-    types::{Cmd, Ev, Msg, MsgKind, RoomEntry, RoomKind},
+    files, rtc, session,
+    shared::Shared,
+    timeline::{self, Timelines},
+    types::{Cmd, Ev, Msg, RoomEntry, RoomKind},
 };
 
 /// Sends events to the UI and wakes it up.
@@ -54,21 +55,25 @@ impl EvSender {
 
 struct State {
     client: Option<Client>,
-    /// Backwards pagination token per room; `None` inside = reached the start.
-    back_tokens: HashMap<OwnedRoomId, Option<String>>,
     sync_task: Option<tokio::task::JoinHandle<()>>,
 }
 
-pub async fn run(mut rx: mpsc::UnboundedReceiver<Cmd>, ev: EvSender, media: Arc<crate::media::Media>) {
-    let state = Arc::new(Mutex::new(State { client: None, back_tokens: HashMap::new(), sync_task: None }));
+pub async fn run(
+    mut rx: mpsc::UnboundedReceiver<Cmd>,
+    ev: EvSender,
+    media: Arc<crate::media::Media>,
+    shared: Arc<Shared>,
+) {
+    let state = Arc::new(Mutex::new(State { client: None, sync_task: None }));
     let calls = CallManager::new(ev.clone(), media);
+    let timelines = Timelines::default();
 
     // Try to restore a previous session.
     match session::load() {
         Some(saved) => {
             ev.status("Restoring session…");
             match restore(&saved).await {
-                Ok(client) => start(&state, client, &ev, &calls).await,
+                Ok(client) => start(&state, client, &ev, &calls, &shared).await,
                 Err(e) => {
                     error!("restore failed: {e:#}");
                     ev.send(Ev::NeedLogin { error: Some(format!("Could not restore session: {e:#}")) });
@@ -82,11 +87,14 @@ pub async fn run(mut rx: mpsc::UnboundedReceiver<Cmd>, ev: EvSender, media: Arc<
         let st = state.clone();
         let ev = ev.clone();
         let calls = calls.clone();
+        let shared = shared.clone();
+        let tls = timelines.clone();
+        let client = st.lock().await.client.clone();
         match cmd {
             Cmd::Login { homeserver, user, password } => {
                 ev.status("Logging in…");
                 match login(&homeserver, &user, &password).await {
-                    Ok(client) => start(&st, client, &ev, &calls).await,
+                    Ok(client) => start(&st, client, &ev, &calls, &shared).await,
                     Err(e) => ev.send(Ev::NeedLogin { error: Some(format!("{e:#}")) }),
                 }
             }
@@ -101,33 +109,101 @@ pub async fn run(mut rx: mpsc::UnboundedReceiver<Cmd>, ev: EvSender, media: Arc<
                         warn!("logout: {e}");
                     }
                 }
-                s.back_tokens.clear();
+                tls.clear().await;
                 session::clear();
                 ev.send(Ev::NeedLogin { error: None });
             }
             Cmd::OpenRoom(room_id) => {
+                let Some(client) = client else { continue };
                 tokio::spawn(async move {
-                    if st.lock().await.back_tokens.contains_key(&room_id) {
-                        return;
-                    }
-                    if let Err(e) = paginate(&st, &room_id, &ev, false).await {
-                        ev.error(format!("Loading history failed: {e:#}"));
+                    if let Err(e) = tls.open(&client, &room_id, &ev).await {
+                        ev.error(format!("Opening the room failed: {e:#}"));
                     }
                 });
             }
             Cmd::LoadOlder(room_id) => {
                 tokio::spawn(async move {
-                    if let Err(e) = paginate(&st, &room_id, &ev, true).await {
-                        ev.error(format!("Loading history failed: {e:#}"));
+                    let Some(tl) = tls.get(&room_id).await else { return };
+                    if let Err(e) = tl.paginate_backwards(40).await {
+                        ev.error(format!("Loading history failed: {e}"));
                     }
                 });
             }
-            Cmd::Send { room, body } => {
+            Cmd::Send { room, body, reply_to } => {
                 tokio::spawn(async move {
-                    let Some(client) = st.lock().await.client.clone() else { return };
-                    let Some(r) = client.get_room(&room) else { return };
-                    if let Err(e) = r.send(RoomMessageEventContent::text_plain(body)).await {
+                    let Some(tl) = tls.get(&room).await else { return };
+                    let content = timeline::compose(&body);
+                    let res = match reply_to.and_then(|r| OwnedEventId::try_from(r).ok()) {
+                        Some(r) => tl.send_reply(content, r).await.map(|_| ()),
+                        None => tl.send(content.with_relation(None).into()).await.map(|_| ()),
+                    };
+                    if let Err(e) = res {
                         ev.error(format!("Send failed: {e}"));
+                    }
+                    let _ = tl.room().typing_notice(false).await;
+                });
+            }
+            Cmd::Edit { room, event_id, body } => {
+                tokio::spawn(async move {
+                    let (Some(tl), Some(id)) = (tls.get(&room).await, timeline::event_item_id(&event_id)) else { return };
+                    if let Err(e) = tl.edit(&id, EditedContent::RoomMessage(timeline::compose(&body))).await {
+                        ev.error(format!("Edit failed: {e}"));
+                    }
+                });
+            }
+            Cmd::Redact { room, event_id } => {
+                tokio::spawn(async move {
+                    let (Some(tl), Some(id)) = (tls.get(&room).await, timeline::event_item_id(&event_id)) else { return };
+                    if let Err(e) = tl.redact(&id, None).await {
+                        ev.error(format!("Delete failed: {e}"));
+                    }
+                });
+            }
+            Cmd::React { room, event_id, key } => {
+                tokio::spawn(async move {
+                    let (Some(tl), Some(id)) = (tls.get(&room).await, timeline::event_item_id(&event_id)) else { return };
+                    if let Err(e) = tl.toggle_reaction(&id, &key).await {
+                        ev.error(format!("Reaction failed: {e}"));
+                    }
+                });
+            }
+            Cmd::Typing { room, typing } => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    if let Some(r) = client.get_room(&room) {
+                        let _ = r.typing_notice(typing).await;
+                    }
+                });
+            }
+            Cmd::MarkRead(room) => {
+                tokio::spawn(async move {
+                    if let Some(tl) = tls.get(&room).await {
+                        let _ = tl.mark_as_read(ReceiptType::Read).await;
+                    }
+                });
+            }
+            Cmd::Upload { room, path, reply_to } => {
+                let Some(client) = client else { continue };
+                let Some(r) = client.get_room(&room) else { continue };
+                tokio::spawn(files::upload(client, r, path, reply_to, shared));
+            }
+            Cmd::Download { file, open } => {
+                let Some(client) = client else { continue };
+                tokio::spawn(files::download(client, file, open, shared));
+            }
+            Cmd::FetchImage { key, source, thumb, size, max_side } => {
+                let Some(client) = client else { continue };
+                tokio::spawn(files::fetch_image(client, shared, key, source, thumb, size, max_side));
+            }
+            Cmd::FetchPreview(url) => {
+                let Some(client) = client else { continue };
+                tokio::spawn(files::fetch_preview(client, shared, url));
+            }
+            Cmd::PickFiles(room) => {
+                tokio::spawn(async move {
+                    if let Some(files) = rfd::AsyncFileDialog::new().set_title("Upload files").pick_files().await {
+                        let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
+                        ev.send(Ev::Picked { room, paths });
                     }
                 });
             }
@@ -205,7 +281,7 @@ async fn login(homeserver: &str, user: &str, password: &str) -> Result<Client> {
     Ok(client)
 }
 
-async fn start(state: &Arc<Mutex<State>>, client: Client, ev: &EvSender, calls: &CallManager) {
+async fn start(state: &Arc<Mutex<State>>, client: Client, ev: &EvSender, calls: &CallManager, shared: &Arc<Shared>) {
     let user_id = client.user_id().map(|u| u.to_string()).unwrap_or_default();
     let device_id = client.device_id().map(|d| d.to_string()).unwrap_or_default();
     info!("logged in as {user_id} ({device_id})");
@@ -237,8 +313,14 @@ async fn start(state: &Arc<Mutex<State>>, client: Client, ev: &EvSender, calls: 
     }
     ev.send(Ev::LoggedIn { user_id, device_id });
 
-    install_handlers(&client, ev);
+    install_handlers(&client, ev, shared);
     calls.install_handlers(&client);
+    {
+        let (c, shared) = (client.clone(), shared.clone());
+        tokio::spawn(async move {
+            files::part_size(&c, &shared).await;
+        });
+    }
 
     let ev2 = ev.clone();
     let c2 = client.clone();
@@ -282,28 +364,35 @@ async fn report_verified(client: &Client, ev: &EvSender) {
     }
 }
 
-fn install_handlers(client: &Client, ev: &EvSender) {
+fn install_handlers(client: &Client, ev: &EvSender, shared: &Arc<Shared>) {
+    // Desktop notifications (the timelines themselves come from matrix-sdk-ui).
     let tx = ev.clone();
     client.add_event_handler(move |e: OriginalSyncRoomMessageEvent, room: Room| {
         let tx = tx.clone();
         async move {
-            let msg = message_to_msg(&room, &e).await;
-            tx.send(Ev::NewMsg { room: room.room_id().to_owned(), msg });
-        }
-    });
-    let tx = ev.clone();
-    client.add_event_handler(move |e: OriginalSyncRoomEncryptedEvent, room: Room| {
-        let tx = tx.clone();
-        async move {
+            if matches!(e.content.relates_to, Some(Relation::Replacement(_))) {
+                return;
+            }
             let msg = Msg {
-                event_id: Some(e.event_id.to_string()),
                 sender: e.sender.to_string(),
                 sender_name: display_name(&room, e.sender.as_str()).await,
-                body: "🔒 Unable to decrypt this message yet".into(),
+                body: timeline::msgtype_summary(&e.content.msgtype),
                 ts_ms: e.origin_server_ts.0.into(),
-                kind: MsgKind::Utd,
             };
-            tx.send(Ev::NewMsg { room: room.room_id().to_owned(), msg });
+            tx.send(Ev::Notify { room: room.room_id().to_owned(), msg });
+        }
+    });
+    let shared = shared.clone();
+    client.add_event_handler(move |e: SyncTypingEvent, room: Room, c: Client| {
+        let shared = shared.clone();
+        async move {
+            let me = c.user_id().map(|u| u.to_owned());
+            let mut names = Vec::new();
+            for u in e.content.user_ids.iter().filter(|u| Some(*u) != me.as_ref()) {
+                names.push(display_name(&room, u.as_str()).await);
+            }
+            shared.typing.lock().insert(room.room_id().to_owned(), names);
+            shared.repaint();
         }
     });
 }
@@ -314,73 +403,6 @@ async fn display_name(room: &Room, user_id: &str) -> String {
         Ok(Some(m)) => m.name().to_owned(),
         _ => user_id.to_owned(),
     }
-}
-
-async fn message_to_msg(room: &Room, e: &OriginalSyncRoomMessageEvent) -> Msg {
-    let (mut body, kind) = match &e.content.msgtype {
-        MessageType::Text(t) => (t.body.clone(), MsgKind::Text),
-        MessageType::Notice(t) => (t.body.clone(), MsgKind::Notice),
-        MessageType::Emote(t) => (t.body.clone(), MsgKind::Emote),
-        MessageType::Image(i) => (format!("[image] {}", i.body), MsgKind::Other),
-        MessageType::Video(i) => (format!("[video] {}", i.body), MsgKind::Other),
-        MessageType::Audio(i) => (format!("[audio] {}", i.body), MsgKind::Other),
-        MessageType::File(i) => (format!("[file] {}", i.body), MsgKind::Other),
-        other => (other.body().to_owned(), MsgKind::Other),
-    };
-    if let Some(Relation::Replacement(r)) = &e.content.relates_to {
-        body = format!("✎ {}", r.new_content.msgtype.body());
-    }
-    Msg {
-        event_id: Some(e.event_id.to_string()),
-        sender: e.sender.to_string(),
-        sender_name: display_name(room, e.sender.as_str()).await,
-        body,
-        ts_ms: e.origin_server_ts.0.into(),
-        kind,
-    }
-}
-
-async fn paginate(st: &Arc<Mutex<State>>, room_id: &OwnedRoomId, ev: &EvSender, older: bool) -> Result<()> {
-    let (client, from) = {
-        let s = st.lock().await;
-        let Some(c) = s.client.clone() else { return Ok(()) };
-        let from = match s.back_tokens.get(room_id) {
-            Some(Some(t)) if older => Some(t.clone()),
-            Some(None) if older => return Ok(()), // start of the room reached
-            _ => None,
-        };
-        (c, from)
-    };
-    let room = client.get_room(room_id).context("unknown room")?;
-    let mut opts = MessagesOptions::backward();
-    opts.from = from;
-    opts.limit = UInt::from(50u32);
-    let resp = room.messages(opts).await?;
-
-    let mut msgs = Vec::new();
-    for tev in resp.chunk.iter().rev() {
-        let Ok(any) = tev.raw().deserialize() else { continue };
-        match any {
-            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
-                SyncMessageLikeEvent::Original(e),
-            )) => msgs.push(message_to_msg(&room, &e).await),
-            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(
-                SyncMessageLikeEvent::Original(e),
-            )) => msgs.push(Msg {
-                event_id: Some(e.event_id.to_string()),
-                sender: e.sender.to_string(),
-                sender_name: display_name(&room, e.sender.as_str()).await,
-                body: "🔒 Unable to decrypt (enter your recovery key to read older history)".into(),
-                ts_ms: e.origin_server_ts.0.into(),
-                kind: MsgKind::Utd,
-            }),
-            _ => {}
-        }
-    }
-    let has_more = resp.end.is_some();
-    st.lock().await.back_tokens.insert(room_id.clone(), resp.end.clone());
-    ev.send(Ev::History { room: room_id.clone(), msgs, older, has_more });
-    Ok(())
 }
 
 pub async fn room_entries(client: &Client) -> Vec<RoomEntry> {

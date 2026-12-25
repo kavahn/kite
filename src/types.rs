@@ -1,6 +1,6 @@
 //! Messages passed between the UI thread and the async backend.
 
-use matrix_sdk::ruma::OwnedRoomId;
+use matrix_sdk::ruma::{OwnedRoomId, events::room::MediaSource};
 
 /// UI → backend.
 #[derive(Debug)]
@@ -11,7 +11,25 @@ pub enum Cmd {
     OpenRoom(OwnedRoomId),
     /// Load an older page of history.
     LoadOlder(OwnedRoomId),
-    Send { room: OwnedRoomId, body: String },
+    /// Send markdown text, optionally as a reply.
+    Send { room: OwnedRoomId, body: String, reply_to: Option<String> },
+    /// Replace the text of one of our messages.
+    Edit { room: OwnedRoomId, event_id: String, body: String },
+    Redact { room: OwnedRoomId, event_id: String },
+    /// Add the reaction if we haven't sent it, remove it if we have.
+    React { room: OwnedRoomId, event_id: String, key: String },
+    Typing { room: OwnedRoomId, typing: bool },
+    MarkRead(OwnedRoomId),
+    /// Upload a file from disk and post it (the size gate has already been passed in the UI).
+    Upload { room: OwnedRoomId, path: std::path::PathBuf, reply_to: Option<String> },
+    /// Save an attachment into the Downloads folder (`open` = open it afterwards).
+    Download { file: Attachment, open: bool },
+    /// Decode an image (thumbnail or full size) into the shared image cache.
+    FetchImage { key: String, source: MediaSource, thumb: Option<MediaSource>, size: Option<u64>, max_side: u32 },
+    /// Ask the homeserver for a link preview.
+    FetchPreview(String),
+    /// Open the system file picker; the result comes back as `Ev::Picked`.
+    PickFiles(OwnedRoomId),
     /// Use the recovery key (Security Key) to fetch cross-signing secrets and key backup.
     Recover { key: String },
     JoinCall(OwnedRoomId),
@@ -33,11 +51,14 @@ pub enum Ev {
     NeedLogin { error: Option<String> },
     LoggedIn { user_id: String, device_id: String },
     Rooms(Vec<RoomEntry>),
-    /// A page of history; `older` = prepend.
-    History { room: OwnedRoomId, msgs: Vec<Msg>, older: bool, has_more: bool },
-    NewMsg { room: OwnedRoomId, msg: Msg },
+    /// The whole visible timeline of a room, rebuilt after every change.
+    Timeline { room: OwnedRoomId, items: Vec<Item>, at_start: bool, paginating: bool },
+    /// A new message arrived (for desktop notifications).
+    Notify { room: OwnedRoomId, msg: Msg },
     Verified(bool),
     Call(CallUi),
+    /// Files chosen in the system picker, to be checked against the upload limit.
+    Picked { room: OwnedRoomId, paths: Vec<std::path::PathBuf> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,24 +92,102 @@ pub struct CallMember {
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MsgKind {
-    Text,
-    Notice,
-    Emote,
-    /// Unable to decrypt.
-    Utd,
-    Other,
-}
-
+/// A message, summarised for desktop notifications.
 #[derive(Debug, Clone)]
 pub struct Msg {
-    pub event_id: Option<String>,
     pub sender: String,
     pub sender_name: String,
     pub body: String,
     pub ts_ms: u64,
-    pub kind: MsgKind,
+}
+
+/// One row of a room timeline.
+#[derive(Debug, Clone)]
+pub struct Item {
+    /// Stable id for UI state (event id, or transaction id for our own unsent messages).
+    pub id: String,
+    pub event_id: Option<String>,
+    pub sender: String,
+    pub sender_name: String,
+    pub ts_ms: u64,
+    pub own: bool,
+    pub body: Body,
+    pub edited: bool,
+    pub reply: Option<ReplyPreview>,
+    pub reactions: Vec<Reaction>,
+    pub send: SendState,
+    pub can_edit: bool,
+    pub can_reply: bool,
+    pub thread_replies: u32,
+    /// Message is only emoji (drawn larger).
+    pub big_emoji: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Body {
+    Text { text: String, kind: TextKind },
+    Image { file: Attachment, caption: Option<String>, w: Option<u32>, h: Option<u32> },
+    Video { file: Attachment, caption: Option<String> },
+    Audio { file: Attachment, caption: Option<String> },
+    File { file: Attachment, caption: Option<String> },
+    Sticker { file: Attachment },
+    Redacted,
+    /// Unable to decrypt (yet).
+    Utd,
+    /// Something we don't draw, described in a line (polls, membership changes, …).
+    Info(String),
+    DayDivider,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextKind {
+    Text,
+    Notice,
+    Emote,
+}
+
+/// Everything needed to fetch an attachment.
+#[derive(Debug, Clone)]
+pub struct Attachment {
+    pub name: String,
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+    pub source: MediaSource,
+    pub thumb: Option<MediaSource>,
+    /// For files this app split into several uploads (`com.kavahn.parts`): every part, in order.
+    pub parts: Vec<String>,
+}
+
+impl Attachment {
+    /// Key for the shared image cache.
+    pub fn key(&self) -> String {
+        match &self.source {
+            MediaSource::Plain(u) => u.to_string(),
+            MediaSource::Encrypted(f) => f.url.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ReplyPreview {
+    pub event_id: String,
+    pub sender_name: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Reaction {
+    pub key: String,
+    pub count: usize,
+    pub mine: bool,
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SendState {
+    Sent,
+    Sending,
+    Failed(String),
 }
 
 /// State of our own call, for the UI.

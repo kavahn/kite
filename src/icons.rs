@@ -30,6 +30,16 @@ pub enum Icon {
     Minus,
     Plus,
     Close,
+    Reply,
+    Edit,
+    Trash,
+    Smile,
+    Attach,
+    Download,
+    File,
+    Play,
+    External,
+    Folder,
 }
 
 /// Paint `icon` centred in `rect` (uses the smaller side) in `color`.
@@ -170,6 +180,56 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             seg((-0.55, -0.55), (0.55, 0.55));
             seg((-0.55, 0.55), (0.55, -0.55));
         }
+        Icon::Reply => {
+            line(&[(-0.2, -0.65), (-0.75, -0.15), (-0.2, 0.35)]);
+            seg((-0.75, -0.15), (0.2, -0.15));
+            arc(0.2, 0.3, 0.45, -PI / 2.0, 0.0, s);
+            seg((0.65, 0.3), (0.65, 0.7));
+        }
+        Icon::Edit => {
+            p.add(Shape::closed_line(vec![at(0.45, -0.8), at(0.8, -0.45), at(-0.35, 0.7), at(-0.8, 0.8), at(-0.7, 0.35)], s));
+            seg((0.2, -0.55), (0.55, -0.2));
+        }
+        Icon::Trash => {
+            seg((-0.75, -0.55), (0.75, -0.55));
+            line(&[(-0.25, -0.55), (-0.2, -0.8), (0.2, -0.8), (0.25, -0.55)]);
+            line(&[(-0.55, -0.55), (-0.45, 0.8), (0.45, 0.8), (0.55, -0.55)]);
+            seg((-0.15, -0.25), (-0.12, 0.5));
+            seg((0.15, -0.25), (0.12, 0.5));
+        }
+        Icon::Smile => {
+            p.circle_stroke(c, r * 0.82, s);
+            p.circle_filled(at(-0.3, -0.22), w * 0.8, color);
+            p.circle_filled(at(0.3, -0.22), w * 0.8, color);
+            arc(0.0, 0.05, 0.45, PI * 0.2, PI * 0.8, s);
+        }
+        Icon::Attach => {
+            // Discord-style "+" in a circle.
+            p.circle_filled(c, r * 0.85, color);
+            let bg = Color32::from_rgb(0x24, 0x24, 0x24);
+            p.line_segment([at(-0.42, 0.0), at(0.42, 0.0)], Stroke::new(w * 1.2, bg));
+            p.line_segment([at(0.0, -0.42), at(0.0, 0.42)], Stroke::new(w * 1.2, bg));
+        }
+        Icon::Download => {
+            seg((0.0, -0.8), (0.0, 0.35));
+            line(&[(-0.4, -0.05), (0.0, 0.35), (0.4, -0.05)]);
+            line(&[(-0.8, 0.35), (-0.8, 0.8), (0.8, 0.8), (0.8, 0.35)]);
+        }
+        Icon::File => {
+            p.add(Shape::closed_line(vec![at(-0.6, -0.85), at(0.25, -0.85), at(0.65, -0.45), at(0.65, 0.85), at(-0.6, 0.85)], s));
+            line(&[(0.25, -0.85), (0.25, -0.45), (0.65, -0.45)]);
+        }
+        Icon::Play => {
+            p.add(Shape::convex_polygon(vec![at(-0.45, -0.7), at(0.75, 0.0), at(-0.45, 0.7)], color, Stroke::NONE));
+        }
+        Icon::External => {
+            line(&[(0.1, -0.75), (0.75, -0.75), (0.75, -0.1)]);
+            seg((0.75, -0.75), (-0.05, 0.05));
+            line(&[(0.45, 0.25), (0.45, 0.75), (-0.75, 0.75), (-0.75, -0.45), (-0.25, -0.45)]);
+        }
+        Icon::Folder => {
+            p.add(Shape::closed_line(vec![at(-0.85, -0.65), at(-0.25, -0.65), at(-0.1, -0.45), at(0.85, -0.45), at(0.85, 0.7), at(-0.85, 0.7)], s));
+        }
     }
 }
 
@@ -183,11 +243,12 @@ mod tests {
     use super::*;
     use eframe::egui::{self, LayerId, epaint::Primitive};
 
-    const ALL: [Icon; 23] = [
+    const ALL: [Icon; 33] = [
         Icon::Home, Icon::Hash, Icon::Speaker, Icon::SpeakerOff, Icon::Mic, Icon::MicOff, Icon::Headphones,
         Icon::HeadphonesOff, Icon::Phone, Icon::Screen, Icon::Camera, Icon::Stop, Icon::Chat, Icon::Gear, Icon::Lock,
         Icon::Check, Icon::Warn, Icon::Fullscreen, Icon::ExitFullscreen, Icon::Back, Icon::Minus, Icon::Plus,
-        Icon::Close,
+        Icon::Close, Icon::Reply, Icon::Edit, Icon::Trash, Icon::Smile, Icon::Attach, Icon::Download, Icon::File,
+        Icon::Play, Icon::External, Icon::Folder,
     ];
 
     /// Rasterises every icon (CPU, 4x supersampled) to a PPM so they can be eyeballed without a window.
