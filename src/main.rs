@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod audio;
 mod backend;
+mod bridges;
 mod call;
 mod camera;
 mod dsp;
@@ -15,6 +16,7 @@ mod rtc;
 mod session;
 mod shared;
 mod theme;
+mod themes;
 mod timeline;
 mod types;
 mod ui;
@@ -41,8 +43,9 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("matrix-client")
-            .with_app_id("matrix-client")
+            .with_title(theme::APP_NAME)
+            .with_app_id(theme::APP_NAME)
+            .with_icon(std::sync::Arc::new(theme::window_icon()))
             .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([600.0, 400.0]),
         ..Default::default()

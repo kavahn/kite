@@ -113,6 +113,22 @@ pub async fn run(
                 session::clear();
                 ev.send(Ev::NeedLogin { error: None });
             }
+            Cmd::CheckBridges => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move { ev.send(Ev::Bridges(check_bridges(&client).await)) });
+            }
+            Cmd::BridgeCommand { bot, text } => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    match bridge_command(&client, &bot, &text).await {
+                        Ok(room) => {
+                            ev.send(Ev::Select(room));
+                            ev.send(Ev::Bridges(check_bridges(&client).await));
+                        }
+                        Err(e) => ev.error(format!("Couldn't reach the bridge: {e:#}")),
+                    }
+                });
+            }
             Cmd::OpenRoom(room_id) => {
                 let Some(client) = client else { continue };
                 tokio::spawn(async move {
@@ -175,10 +191,11 @@ pub async fn run(
                     }
                 });
             }
-            Cmd::MarkRead(room) => {
+            Cmd::MarkRead { room, public } => {
                 tokio::spawn(async move {
                     if let Some(tl) = tls.get(&room).await {
-                        let _ = tl.mark_as_read(ReceiptType::Read).await;
+                        let kind = if public { ReceiptType::Read } else { ReceiptType::ReadPrivate };
+                        let _ = tl.mark_as_read(kind).await;
                     }
                 });
             }
@@ -469,4 +486,36 @@ pub async fn room_entries(client: &Client) -> Vec<RoomEntry> {
     }
     out.sort_by_key(|r| r.name.to_lowercase());
     out
+}
+
+fn bot_id(client: &Client, bot: &str) -> Result<matrix_sdk::ruma::OwnedUserId> {
+    let me = client.user_id().context("not logged in")?;
+    Ok(matrix_sdk::ruma::UserId::parse(format!("@{bot}:{}", me.server_name()))?)
+}
+
+async fn check_bridges(client: &Client) -> Vec<crate::bridges::Status> {
+    let mut out = Vec::new();
+    for b in crate::bridges::BRIDGES {
+        let Ok(uid) = bot_id(client, b.bot) else { continue };
+        let available = client.account().fetch_user_profile_of(&uid).await.is_ok();
+        let chat = client.get_dm_room(&uid).map(|r| r.room_id().to_owned());
+        out.push(crate::bridges::Status { bot: b.bot.to_owned(), available, chat });
+    }
+    out
+}
+
+/// Only the known bridge bots can be messaged this way, and only with short commands.
+async fn bridge_command(client: &Client, bot: &str, text: &str) -> Result<OwnedRoomId> {
+    use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+    if !crate::bridges::BRIDGES.iter().any(|b| b.bot == bot) || text.len() > 200 || text.contains('\n') {
+        anyhow::bail!("not a bridge command");
+    }
+    let uid = bot_id(client, bot)?;
+    let room = match client.get_dm_room(&uid) {
+        Some(r) => r,
+        // Encrypted like any other DM: the login QR code is as good as a password.
+        None => client.create_dm(&uid).await.context("creating the chat")?,
+    };
+    room.send(RoomMessageEventContent::text_plain(text)).await.context("sending")?;
+    Ok(room.room_id().to_owned())
 }

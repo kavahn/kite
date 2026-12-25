@@ -17,6 +17,8 @@ pub(super) enum Tab {
     Voice,
     Video,
     Keybinds,
+    Appearance,
+    Connections,
     General,
 }
 
@@ -35,6 +37,9 @@ pub(super) struct SettingsState {
     test_error: Option<String>,
     cameras: Option<Vec<crate::camera::CameraInfo>>,
     camera_asked: bool,
+    pub bridges: Option<Vec<crate::bridges::Status>>,
+    bridges_asked: bool,
+    theme_paste_error: Option<String>,
 }
 
 const EQ_DB: f32 = 18.0;
@@ -71,10 +76,10 @@ fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         resp.mark_changed();
     }
     let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-    let fill = Color32::from_gray(0x2a).lerp_to_gamma(ACCENT_STRONG, t);
+    let fill = pal().border.lerp_to_gamma(pal().accent_strong, t);
     ui.painter().rect_filled(rect, CornerRadius::same(9), fill);
     let x = egui::lerp(rect.left() + 9.0..=rect.right() - 9.0, t);
-    let knob = if *on { Color32::from_gray(0x10) } else { Color32::from_gray(0x9a) };
+    let knob = if *on { pal().on_accent } else { pal().text_muted };
     ui.painter().circle_filled(Pos2::new(x, rect.center().y), 6.5, knob);
     resp
 }
@@ -84,9 +89,9 @@ fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str, hint: &str) -> bool
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new(label).color(TEXT_STRONG));
+            ui.label(RichText::new(label).color(pal().text_strong));
             if !hint.is_empty() {
-                ui.label(RichText::new(hint).small().color(TEXT_FAINT));
+                ui.label(RichText::new(hint).small().color(pal().text_faint));
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -100,14 +105,14 @@ fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str, hint: &str) -> bool
 fn card<R>(ui: &mut egui::Ui, title: &str, on: Option<&mut bool>, body: impl FnOnce(&mut egui::Ui) -> R) -> (bool, R) {
     let mut changed = false;
     let r = egui::Frame::new()
-        .fill(BG_PANEL)
-        .stroke(Stroke::new(1.0, Color32::from_gray(0x22)))
+        .fill(pal().panel)
+        .stroke(Stroke::new(1.0, pal().border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(title).strong().size(14.5).color(TEXT_STRONG));
+                ui.label(RichText::new(title).strong().size(14.5).color(pal().text_strong));
                 if let Some(on) = on {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         changed = switch(ui, on).changed();
@@ -124,7 +129,7 @@ fn card<R>(ui: &mut egui::Ui, title: &str, on: Option<&mut bool>, body: impl FnO
 
 fn slider_row(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str, step: f64) -> bool {
     ui.horizontal(|ui| {
-        ui.add_sized(Vec2::new(96.0, 18.0), egui::Label::new(RichText::new(label).color(TEXT_MUTED)));
+        ui.add_sized(Vec2::new(96.0, 18.0), egui::Label::new(RichText::new(label).color(pal().text_muted)));
         ui.add(egui::Slider::new(v, range).suffix(suffix).step_by(step).trailing_fill(true)).changed()
     })
     .inner
@@ -146,11 +151,11 @@ fn level_meter(ui: &mut egui::Ui, level_db: f32, open: bool, threshold: Option<f
     let p = ui.painter_at(full.expand(2.0));
     let to_x = |db: f32| rect.left() + rect.width() * ((db + 80.0) / 80.0).clamp(0.0, 1.0);
     let from_x = |x: f32| ((x - rect.left()) / rect.width()).clamp(0.0, 1.0) * 80.0 - 80.0;
-    p.rect_filled(rect, CornerRadius::same(6), BG_INPUT);
+    p.rect_filled(rect, CornerRadius::same(6), pal().input);
     if let Some(t) = threshold {
         // Below the threshold you're not sent.
         let r = Rect::from_min_max(rect.min, Pos2::new(to_x(t), rect.max.y));
-        p.rect_filled(r, CornerRadius::same(6), Color32::from_gray(0x1a));
+        p.rect_filled(r, CornerRadius::same(6), pal().panel);
     }
     if active {
         // Segmented bar, like hardware meters.
@@ -160,11 +165,11 @@ fn level_meter(ui: &mut egui::Ui, level_db: f32, open: bool, threshold: Option<f
         while x + seg <= lx && x + seg <= rect.right() - 3.0 {
             let db = from_x(x);
             let col = if db > -3.0 {
-                RED
+                pal().red
             } else if open {
-                GREEN
+                pal().green
             } else {
-                Color32::from_gray(0x70)
+                pal().text_muted
             };
             p.rect_filled(Rect::from_min_size(Pos2::new(x, rect.top() + 6.0), Vec2::new(seg - 1.5, rect.height() - 12.0)), 1.0, col);
             x += seg;
@@ -172,13 +177,13 @@ fn level_meter(ui: &mut egui::Ui, level_db: f32, open: bool, threshold: Option<f
     }
     if let Some(f) = floor {
         let x = to_x(f);
-        p.line_segment([Pos2::new(x, rect.top() + 4.0), Pos2::new(x, rect.bottom() - 4.0)], Stroke::new(1.0, TEXT_FAINT));
+        p.line_segment([Pos2::new(x, rect.top() + 4.0), Pos2::new(x, rect.bottom() - 4.0)], Stroke::new(1.0, pal().text_faint));
     }
     let mut out = None;
     if let Some(t) = threshold {
         let x = to_x(t);
-        p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(2.0, ACCENT_STRONG));
-        p.circle_filled(Pos2::new(x, rect.top() + 2.0), 4.0, ACCENT_STRONG);
+        p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(2.0, pal().accent_strong));
+        p.circle_filled(Pos2::new(x, rect.top() + 2.0), 4.0, pal().accent_strong);
         if (resp.dragged() || resp.clicked())
             && let Some(pos) = resp.interact_pointer_pos()
         {
@@ -190,20 +195,20 @@ fn level_meter(ui: &mut egui::Ui, level_db: f32, open: bool, threshold: Option<f
     }
     for db in [-60.0, -40.0, -20.0, -6.0] {
         let x = to_x(db);
-        p.text(Pos2::new(x, rect.bottom() + 2.0), Align2::CENTER_TOP, format!("{db:.0} dB"), FontId::proportional(9.0), TEXT_FAINT);
+        p.text(Pos2::new(x, rect.bottom() + 2.0), Align2::CENTER_TOP, format!("{db:.0} dB"), FontId::proportional(9.0), pal().text_faint);
     }
     out
 }
 
 fn gr_meter(ui: &mut egui::Ui, label: &str, gr_db: f32) {
     ui.horizontal(|ui| {
-        ui.add_sized(Vec2::new(96.0, 14.0), egui::Label::new(RichText::new(label).small().color(TEXT_MUTED)));
+        ui.add_sized(Vec2::new(96.0, 14.0), egui::Label::new(RichText::new(label).small().color(pal().text_muted)));
         let (rect, _) = ui.allocate_exact_size(Vec2::new((ui.available_width() - 54.0).max(60.0), 8.0), Sense::hover());
-        ui.painter().rect_filled(rect, CornerRadius::same(3), BG_INPUT);
+        ui.painter().rect_filled(rect, CornerRadius::same(3), pal().input);
         let frac = (-gr_db / 20.0).clamp(0.0, 1.0);
         let r = Rect::from_min_max(Pos2::new(rect.right() - rect.width() * frac, rect.top()), rect.max);
-        ui.painter().rect_filled(r, CornerRadius::same(3), YELLOW);
-        ui.label(RichText::new(format!("{:.1} dB", gr_db)).small().color(TEXT_MUTED));
+        ui.painter().rect_filled(r, CornerRadius::same(3), pal().yellow);
+        ui.label(RichText::new(format!("{:.1} dB", gr_db)).small().color(pal().text_muted));
     });
 }
 
@@ -250,20 +255,20 @@ fn eq_graph(ui: &mut egui::Ui, st: &mut SettingsState, eq: &mut dsp::Eq, spectru
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 230.0), Sense::click_and_drag());
     let v = EqView { rect: rect.shrink2(Vec2::new(28.0, 14.0)) };
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, CornerRadius::same(8), Color32::from_gray(0x0c));
+    p.rect_filled(rect, CornerRadius::same(8), pal().panel);
 
     // Grid.
-    let grid = Stroke::new(1.0, Color32::from_gray(0x1e));
+    let grid = Stroke::new(1.0, pal().hover);
     for f in [30.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0] {
         let x = v.x(f);
         p.line_segment([Pos2::new(x, v.rect.top()), Pos2::new(x, v.rect.bottom())], grid);
-        p.text(Pos2::new(x, rect.bottom() - 2.0), Align2::CENTER_BOTTOM, hz_label(f), FontId::proportional(9.0), TEXT_FAINT);
+        p.text(Pos2::new(x, rect.bottom() - 2.0), Align2::CENTER_BOTTOM, hz_label(f), FontId::proportional(9.0), pal().text_faint);
     }
     for db in [-12.0f32, -6.0, 0.0, 6.0, 12.0] {
         let y = v.y(db);
-        let s = if db == 0.0 { Stroke::new(1.0, Color32::from_gray(0x33)) } else { grid };
+        let s = if db == 0.0 { Stroke::new(1.0, pal().border) } else { grid };
         p.line_segment([Pos2::new(v.rect.left(), y), Pos2::new(v.rect.right(), y)], s);
-        p.text(Pos2::new(rect.left() + 4.0, y), Align2::LEFT_CENTER, format!("{db:+.0}"), FontId::proportional(9.0), TEXT_FAINT);
+        p.text(Pos2::new(rect.left() + 4.0, y), Align2::LEFT_CENTER, format!("{db:+.0}"), FontId::proportional(9.0), pal().text_faint);
     }
 
     // Live spectrum of what you send (-90..0 dBFS over the full height).
@@ -317,7 +322,7 @@ fn eq_graph(ui: &mut egui::Ui, st: &mut SettingsState, eq: &mut dsp::Eq, spectru
         }
     }
     p.add(Shape::mesh(fill));
-    let curve_col = if eq.enabled { ACCENT_STRONG } else { TEXT_FAINT };
+    let curve_col = if eq.enabled { pal().accent_strong } else { pal().text_faint };
     p.add(Shape::line(pts, Stroke::new(2.0, curve_col)));
 
     // Points.
@@ -328,11 +333,11 @@ fn eq_graph(ui: &mut egui::Ui, st: &mut SettingsState, eq: &mut dsp::Eq, spectru
         let sel = st.eq_sel == Some(i);
         let r = if sel || hovered == Some(i) { 8.0 } else { 7.0 };
         if b.enabled {
-            p.circle_filled(c, r, if sel { ACCENT_STRONG } else { Color32::from_gray(0x8a) });
-            p.text(c, Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(9.5), Color32::BLACK);
+            p.circle_filled(c, r, if sel { pal().accent_strong } else { pal().text_muted });
+            p.text(c, Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(9.5), contrast_on(if sel { pal().accent_strong } else { pal().text_muted }));
         } else {
-            p.circle_stroke(c, r, Stroke::new(1.5, TEXT_FAINT));
-            p.text(c, Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(9.5), TEXT_FAINT);
+            p.circle_stroke(c, r, Stroke::new(1.5, pal().text_faint));
+            p.text(c, Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(9.5), pal().text_faint);
         }
     }
 
@@ -428,7 +433,7 @@ fn eq_graph(ui: &mut egui::Ui, st: &mut SettingsState, eq: &mut dsp::Eq, spectru
             }
         }
         _ => {
-            ui.label(RichText::new("Double-click the graph to add a band").small().color(TEXT_MUTED));
+            ui.label(RichText::new("Double-click the graph to add a band").small().color(pal().text_muted));
         }
     });
     changed
@@ -439,7 +444,7 @@ fn comp_graph(ui: &mut egui::Ui, c: &dsp::Compressor, input_db: Option<f32>) {
     let side = 150.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, CornerRadius::same(8), Color32::from_gray(0x0c));
+    p.rect_filled(rect, CornerRadius::same(8), pal().panel);
     let inner = rect.shrink(8.0);
     let to = |db_in: f32, db_out: f32| {
         Pos2::new(
@@ -447,26 +452,26 @@ fn comp_graph(ui: &mut egui::Ui, c: &dsp::Compressor, input_db: Option<f32>) {
             inner.bottom() - inner.height() * ((db_out + 60.0) / 60.0).clamp(0.0, 1.0),
         )
     };
-    let grid = Stroke::new(1.0, Color32::from_gray(0x1e));
+    let grid = Stroke::new(1.0, pal().hover);
     for db in [-48.0, -36.0, -24.0, -12.0] {
         p.line_segment([to(db, -60.0), to(db, 0.0)], grid);
         p.line_segment([to(-60.0, db), to(0.0, db)], grid);
     }
-    p.line_segment([to(-60.0, -60.0), to(0.0, 0.0)], Stroke::new(1.0, Color32::from_gray(0x2c)));
+    p.line_segment([to(-60.0, -60.0), to(0.0, 0.0)], Stroke::new(1.0, pal().border));
     let t = c.threshold_db;
-    p.extend(Shape::dashed_line(&[to(t, -60.0), to(t, 0.0)], Stroke::new(1.0, TEXT_FAINT), 3.0, 3.0));
+    p.extend(Shape::dashed_line(&[to(t, -60.0), to(t, 0.0)], Stroke::new(1.0, pal().text_faint), 3.0, 3.0));
     let pts: Vec<Pos2> = (0..=120)
         .map(|i| {
             let x = -60.0 + 60.0 * i as f32 / 120.0;
             to(x, x + dsp::comp_curve(c, x) + c.makeup_db)
         })
         .collect();
-    p.add(Shape::line(pts, Stroke::new(2.0, if c.enabled { ACCENT_STRONG } else { TEXT_FAINT })));
+    p.add(Shape::line(pts, Stroke::new(2.0, if c.enabled { pal().accent_strong } else { pal().text_faint })));
     if let Some(x) = input_db.filter(|x| *x > -60.0) {
-        p.circle_filled(to(x, x + dsp::comp_curve(c, x) + c.makeup_db), 4.0, GREEN);
+        p.circle_filled(to(x, x + dsp::comp_curve(c, x) + c.makeup_db), 4.0, pal().green);
     }
-    p.text(rect.left_bottom() + Vec2::new(4.0, -2.0), Align2::LEFT_BOTTOM, "in", FontId::proportional(9.0), TEXT_FAINT);
-    p.text(rect.left_top() + Vec2::new(4.0, 2.0), Align2::LEFT_TOP, "out", FontId::proportional(9.0), TEXT_FAINT);
+    p.text(rect.left_bottom() + Vec2::new(4.0, -2.0), Align2::LEFT_BOTTOM, "in", FontId::proportional(9.0), pal().text_faint);
+    p.text(rect.left_top() + Vec2::new(4.0, 2.0), Align2::LEFT_TOP, "out", FontId::proportional(9.0), pal().text_faint);
 }
 
 // ───────────────────────────── App ─────────────────────────────
@@ -600,15 +605,15 @@ impl App {
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(Vec2::new(150.0, size.y - 40.0), Layout::top_down(Align::Min), |ui| {
                         ui.set_width(150.0);
-                        for (tab, label) in
-                            [(Tab::Voice, "Voice & audio"), (Tab::Video, "Video"), (Tab::Keybinds, "Keybinds"), (Tab::General, "General")]
-                        {
-                            let sel = self.settings.tab == tab;
-                            let b = egui::Button::new(RichText::new(label).color(if sel { TEXT_STRONG } else { TEXT_MUTED }))
-                                .fill(if sel { BG_SELECTED } else { Color32::TRANSPARENT })
-                                .corner_radius(CornerRadius::same(6))
-                                .min_size(Vec2::new(150.0, 32.0));
-                            if ui.add(b).clicked() {
+                        for (tab, icon, label) in [
+                            (Tab::Voice, Icon::Mic, "Voice & audio"),
+                            (Tab::Video, Icon::Camera, "Video"),
+                            (Tab::Keybinds, Icon::Keyboard, "Keybinds"),
+                            (Tab::Appearance, Icon::Palette, "Appearance"),
+                            (Tab::Connections, Icon::Plug, "Connections"),
+                            (Tab::General, Icon::Gear, "General"),
+                        ] {
+                            if nav_item(ui, icon, label, self.settings.tab == tab).clicked() {
                                 self.settings.tab = tab;
                             }
                         }
@@ -624,6 +629,8 @@ impl App {
                                 Tab::Voice => self.voice_page(ui),
                                 Tab::Video => self.video_page(ui),
                                 Tab::Keybinds => self.keybinds_page(ui),
+                                Tab::Appearance => self.appearance_page(ui),
+                                Tab::Connections => self.connections_page(ui),
                                 Tab::General => self.general_page(ui),
                             }
                         });
@@ -659,7 +666,7 @@ impl App {
                 Some(id) => list.iter().find(|d| &d.id == id).map(|d| d.name.clone()).unwrap_or_else(|| "Not connected".into()),
             };
             egui::Grid::new("devices").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
-                ui.label(RichText::new("Microphone").color(TEXT_MUTED));
+                ui.label(RichText::new("Microphone").color(pal().text_muted));
                 egui::ComboBox::from_id_salt("in-dev").width(380.0).selected_text(name_of(&inputs, &v.input_device)).show_ui(ui, |ui| {
                     ui.selectable_value(&mut v.input_device, None, "System default");
                     for d in &inputs {
@@ -667,7 +674,7 @@ impl App {
                     }
                 });
                 ui.end_row();
-                ui.label(RichText::new("Speakers").color(TEXT_MUTED));
+                ui.label(RichText::new("Speakers").color(pal().text_muted));
                 egui::ComboBox::from_id_salt("out-dev").width(380.0).selected_text(name_of(&outputs, &v.output_device)).show_ui(ui, |ui| {
                     ui.selectable_value(&mut v.output_device, None, "System default");
                     for d in &outputs {
@@ -675,10 +682,10 @@ impl App {
                     }
                 });
                 ui.end_row();
-                ui.label(RichText::new("Input volume").color(TEXT_MUTED));
+                ui.label(RichText::new("Input volume").color(pal().text_muted));
                 ui.add(egui::Slider::new(&mut v.input_gain_db, -20.0..=20.0).suffix(" dB").step_by(0.5).trailing_fill(true));
                 ui.end_row();
-                ui.label(RichText::new("Output volume").color(TEXT_MUTED));
+                ui.label(RichText::new("Output volume").color(pal().text_muted));
                 let mut m = *self.media.master.lock() * 100.0;
                 if ui.add(egui::Slider::new(&mut m, 0.0..=200.0).suffix(" %").trailing_fill(true)).changed() {
                     *self.media.master.lock() = m / 100.0;
@@ -691,11 +698,11 @@ impl App {
                 }
                 let (i, o) = self.media.devices_in_use.lock().clone();
                 if engine_live && !i.is_empty() {
-                    ui.label(RichText::new(format!("In use: {i} → {o}")).small().color(TEXT_FAINT));
+                    ui.label(RichText::new(format!("In use: {i} → {o}")).small().color(pal().text_faint));
                 }
             });
             if let Some(e) = self.media.audio_error.lock().clone() {
-                ui.label(RichText::new(e).small().color(RED));
+                ui.label(RichText::new(e).small().color(pal().red));
             }
         });
 
@@ -703,7 +710,7 @@ impl App {
         card(ui, "Mic test", None, |ui| {
             ui.horizontal(|ui| {
                 let label = if self.settings.testing { "Stop" } else { "Let's check" };
-                if theme::pill(ui, label, if self.settings.testing { RED } else { ACCENT }).clicked() {
+                if theme::pill(ui, label, if self.settings.testing { pal().red } else { pal().accent }).clicked() {
                     if self.settings.testing { self.stop_mic_test() } else { self.start_mic_test() }
                 }
                 let msg = if !engine_live {
@@ -721,15 +728,15 @@ impl App {
                 } else {
                     "Quiet: the gate is closed.".to_owned()
                 };
-                ui.label(RichText::new(msg).color(TEXT_MUTED));
+                ui.label(RichText::new(msg).color(pal().text_muted));
             });
             if let Some(e) = &self.settings.test_error {
-                ui.label(RichText::new(e).small().color(RED));
+                ui.label(RichText::new(e).small().color(pal().red));
             }
             ui.add_space(8.0);
             let v = &mut self.prefs.voice;
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Input mode").color(TEXT_MUTED));
+                ui.label(RichText::new("Input mode").color(pal().text_muted));
                 if theme::chip(ui, v.mode == InputMode::VoiceActivity, "Voice activity").clicked() {
                     v.mode = InputMode::VoiceActivity;
                 }
@@ -741,14 +748,14 @@ impl App {
             match v.mode {
                 InputMode::VoiceActivity => {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Sensitivity").color(TEXT_MUTED));
+                        ui.label(RichText::new("Sensitivity").color(pal().text_muted));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let mut auto = v.gate.auto;
                             if switch(ui, &mut auto).changed() {
                                 v.gate.auto = auto;
                                 v.gate.enabled = true;
                             }
-                            ui.label(RichText::new("Automatic").small().color(TEXT_MUTED));
+                            ui.label(RichText::new("Automatic").small().color(pal().text_muted));
                         });
                     });
                     let thr = (!v.gate.auto && v.gate.enabled).then_some(v.gate.threshold_db);
@@ -769,16 +776,16 @@ impl App {
                     } else {
                         "Drag the line: sounds quieter than it aren't sent."
                     };
-                    ui.label(RichText::new(hint).small().color(TEXT_FAINT));
+                    ui.label(RichText::new(hint).small().color(pal().text_faint));
                 }
                 InputMode::PushToTalk => {
                     let _ = level_meter(ui, meter.frame.input_db, meter.transmitting, None, None, fresh);
                     let key = self.prefs.keybinds.ptt.as_ref().map(|k| k.label());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Key").color(TEXT_MUTED));
+                        ui.label(RichText::new("Key").color(pal().text_muted));
                         let rec = self.settings.recording == Some(Action::Ptt);
                         let txt = if rec { "Press a key…".to_owned() } else { key.clone().unwrap_or_else(|| "Choose a key".into()) };
-                        if ui.add(egui::Button::new(RichText::new(txt).color(TEXT_STRONG)).min_size(Vec2::new(150.0, 28.0))).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(txt).color(pal().text_strong)).min_size(Vec2::new(150.0, 28.0))).clicked() {
                             self.settings.recording = Some(Action::Ptt);
                         }
                     });
@@ -801,7 +808,7 @@ impl App {
                 }
             });
             let hint = dsp::preset_hint(&self.prefs.voice.preset);
-            ui.label(RichText::new(if hint.is_empty() { "Your own settings." } else { hint }).small().color(TEXT_FAINT));
+            ui.label(RichText::new(if hint.is_empty() { "Your own settings." } else { hint }).small().color(pal().text_faint));
         });
 
         // ---- processing ----
@@ -811,13 +818,13 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Noise suppression").color(TEXT_STRONG));
+                    ui.label(RichText::new("Noise suppression").color(pal().text_strong));
                     let hint = match v.noise {
                         NoiseSuppression::Off => "Off: everything your mic hears is sent.",
                         NoiseSuppression::Standard => "WebRTC's suppressor: steady noise like fans and hum.",
                         NoiseSuppression::Rnnoise => "RNNoise (AI): also keyboards, clicks and background chatter.",
                     };
-                    ui.label(RichText::new(hint).small().color(TEXT_FAINT));
+                    ui.label(RichText::new(hint).small().color(pal().text_faint));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     for (n, l) in [(NoiseSuppression::Rnnoise, "RNNoise"), (NoiseSuppression::Standard, "Standard"), (NoiseSuppression::Off, "Off")] {
@@ -845,7 +852,7 @@ impl App {
                 let b = &mut eq.bands[i];
                 let speed = (b.freq * 0.01) as f64;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Band {}", i + 1)).strong().color(TEXT_STRONG));
+                    ui.label(RichText::new(format!("Band {}", i + 1)).strong().color(pal().text_strong));
                     egui::ComboBox::from_id_salt("band-kind").width(100.0).selected_text(b.kind.label()).show_ui(ui, |ui| {
                         for k in BandKind::ALL {
                             changed |= ui.selectable_value(&mut b.kind, k, k.label()).changed();
@@ -865,7 +872,7 @@ impl App {
                     changed = true;
                 }
             } else {
-                ui.label(RichText::new("Click a point to edit it. Double-click empty space to add a band.").small().color(TEXT_FAINT));
+                ui.label(RichText::new("Click a point to edit it. Double-click empty space to add a band.").small().color(pal().text_faint));
             }
             ui.horizontal(|ui| {
                 if ui.add_enabled(eq.bands.len() < MAX_BANDS, egui::Button::new("Add band")).clicked() {
@@ -922,7 +929,7 @@ impl App {
         let v = &mut self.prefs.voice;
         let mut gate_on = v.gate.enabled;
         let (sw, _) = card(ui, "Noise gate", Some(&mut gate_on), |ui| {
-            ui.label(RichText::new("Mutes you between sentences. Its threshold is the sensitivity under Mic test.").small().color(TEXT_FAINT));
+            ui.label(RichText::new("Mutes you between sentences. Its threshold is the sensitivity under Mic test.").small().color(pal().text_faint));
             slider_row(ui, "Attack", &mut v.gate.attack_ms, 0.1..=50.0, " ms", 0.1);
             slider_row(ui, "Hold", &mut v.gate.hold_ms, 0.0..=1000.0, " ms", 10.0);
             slider_row(ui, "Release", &mut v.gate.release_ms, 5.0..=1000.0, " ms", 5.0);
@@ -933,7 +940,7 @@ impl App {
         }
         let mut lim_on = v.limiter.enabled;
         let (sw, _) = card(ui, "Limiter", Some(&mut lim_on), |ui| {
-            ui.label(RichText::new("A hard ceiling so shouting and laughing never distort.").small().color(TEXT_FAINT));
+            ui.label(RichText::new("A hard ceiling so shouting and laughing never distort.").small().color(pal().text_faint));
             slider_row(ui, "Ceiling", &mut v.limiter.ceiling_db, -12.0..=0.0, " dB", 0.1);
             slider_row(ui, "Release", &mut v.limiter.release_ms, 10.0..=500.0, " ms", 5.0);
             gr_meter(ui, "Reduction", if fresh { meter.frame.limit_db } else { 0.0 });
@@ -945,7 +952,7 @@ impl App {
         // ---- sounds ----
         let mut snd = self.prefs.voice.sounds;
         let (sw, play) = card(ui, "Sounds", Some(&mut snd), |ui| {
-            ui.label(RichText::new("Join, leave, mute and stream sounds.").small().color(TEXT_FAINT));
+            ui.label(RichText::new("Join, leave, mute and stream sounds.").small().color(pal().text_faint));
             let mut vol = self.prefs.voice.sounds_volume * 100.0;
             let ch = slider_row(ui, "Volume", &mut vol, 0.0..=100.0, " %", 1.0);
             self.prefs.voice.sounds_volume = vol / 100.0;
@@ -1048,10 +1055,10 @@ impl App {
                         Action::Mute => self.prefs.keybinds.mute.clone(),
                         Action::Deafen => self.prefs.keybinds.deafen.clone(),
                     };
-                    ui.label(RichText::new(label).color(TEXT_STRONG));
+                    ui.label(RichText::new(label).color(pal().text_strong));
                     let rec = self.settings.recording == Some(action);
                     let txt = if rec { "Press a key… (Esc cancels)".to_owned() } else { cur.as_ref().map(|k| k.label()).unwrap_or_else(|| "Not set".into()) };
-                    if ui.add(egui::Button::new(RichText::new(txt).color(TEXT_STRONG)).min_size(Vec2::new(220.0, 30.0))).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(txt).color(pal().text_strong)).min_size(Vec2::new(220.0, 30.0))).clicked() {
                         self.settings.recording = Some(action);
                     }
                     if cur.is_some() && theme::icon_button_sized(ui, Icon::Close, "Clear", false, false, 24.0).clicked() {
@@ -1080,12 +1087,12 @@ impl App {
                     "Keybinds only work while this window is focused.".into()
                 }
             });
-            ui.label(RichText::new(status).small().color(TEXT_FAINT));
+            ui.label(RichText::new(status).small().color(pal().text_faint));
             if cfg!(target_os = "linux") {
                 ui.label(
                     RichText::new("On Linux your desktop owns system-wide keys: it asks once, and you can change them later in its shortcut settings.")
                         .small()
-                        .color(TEXT_FAINT),
+                        .color(pal().text_faint),
                 );
             }
         });
@@ -1100,7 +1107,7 @@ impl App {
             switch_row(ui, &mut vp.show_ping, "Connection info", "Ping and connection bars in the voice panel.");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Camera quality").color(TEXT_STRONG));
+                ui.label(RichText::new("Camera quality").color(pal().text_strong));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     for q in ReceiveQuality::ALL.iter().rev() {
                         if theme::chip(ui, vp.camera_quality == *q, q.label()).clicked() {
@@ -1113,7 +1120,7 @@ impl App {
             ui.label(
                 RichText::new("Lower quality saves bandwidth when someone sends several layers. Right-click a stream to change just that one.")
                     .small()
-                    .color(TEXT_FAINT),
+                    .color(pal().text_faint),
             );
         });
         if self.settings.cameras.is_none() {
@@ -1128,7 +1135,7 @@ impl App {
                 Some(id) => cams.iter().find(|d| &d.id == id).map(|d| d.name.clone()).unwrap_or_else(|| "Not connected".into()),
             };
             egui::Grid::new("cam").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
-                ui.label(RichText::new("Device").color(TEXT_MUTED));
+                ui.label(RichText::new("Device").color(pal().text_muted));
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("cam-dev").width(320.0).selected_text(name).show_ui(ui, |ui| {
                         ui.selectable_value(&mut c.device, None, "First camera");
@@ -1141,7 +1148,7 @@ impl App {
                     }
                 });
                 ui.end_row();
-                ui.label(RichText::new("Resolution").color(TEXT_MUTED));
+                ui.label(RichText::new("Resolution").color(pal().text_muted));
                 ui.horizontal(|ui| {
                     for r in crate::camera::CamResolution::ALL {
                         if theme::chip(ui, c.resolution == r, r.label()).clicked() {
@@ -1150,7 +1157,7 @@ impl App {
                     }
                 });
                 ui.end_row();
-                ui.label(RichText::new("Frame rate").color(TEXT_MUTED));
+                ui.label(RichText::new("Frame rate").color(pal().text_muted));
                 ui.horizontal(|ui| {
                     for f in [15, 30, 60] {
                         if theme::chip(ui, c.fps == f, &format!("{f} fps")).clicked() {
@@ -1165,7 +1172,7 @@ impl App {
             ui.label(
                 RichText::new("Sent in three layers (simulcast) so people on slow connections get a smaller one. Changing these restarts your camera.")
                     .small()
-                    .color(TEXT_FAINT),
+                    .color(pal().text_faint),
             );
         });
         if self.prefs.camera != before && self.call.camera {
@@ -1182,9 +1189,9 @@ impl App {
                     s.codec.label(),
                     s.bitrate_kbps as f32 / 1000.0
                 ))
-                .color(TEXT),
+                .color(pal().text),
             );
-            ui.label(RichText::new("Changed in the Go Live dialog each time you share.").small().color(TEXT_FAINT));
+            ui.label(RichText::new("Changed in the Go Live dialog each time you share.").small().color(pal().text_faint));
         });
     }
 }
@@ -1193,19 +1200,19 @@ impl App {
 
 pub(super) fn quality_color(q: u8) -> Color32 {
     match q {
-        3 | 2 => GREEN,
-        1 => YELLOW,
-        _ => RED,
+        3 | 2 => pal().green,
+        1 => pal().yellow,
+        _ => pal().red,
     }
 }
 
 pub(super) fn ping_color(ms: f64) -> Color32 {
     if ms < 100.0 {
-        GREEN
+        pal().green
     } else if ms < 250.0 {
-        YELLOW
+        pal().yellow
     } else {
-        RED
+        pal().red
     }
 }
 
@@ -1340,5 +1347,347 @@ impl App {
                 }
             });
         }
+    }
+}
+
+fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, sel: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(150.0, 34.0), Sense::click());
+    let p = ui.painter();
+    let fill = if sel {
+        pal().selected
+    } else if resp.hovered() {
+        pal().hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    p.rect_filled(rect, CornerRadius::same(6), fill);
+    let fg = if sel || resp.hovered() { pal().text_strong } else { pal().text_muted };
+    crate::icons::paint(p, crate::icons::square(rect.left_center() + Vec2::new(18.0, 0.0), 16.0), icon, fg);
+    p.text(rect.left_center() + Vec2::new(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), fg);
+    resp
+}
+
+/// Small picture of a theme: rail, sidebar with rows, chat with lines, accent chip.
+fn theme_preview(ui: &mut egui::Ui, name: &str, c: &crate::themes::Palette, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(150.0, 112.0), Sense::click());
+    let p = ui.painter();
+    let pic = Rect::from_min_size(rect.min, Vec2::new(150.0, 84.0));
+    p.rect_filled(pic, CornerRadius::same(8), c.main);
+    let rail = Rect::from_min_size(pic.min, Vec2::new(18.0, pic.height()));
+    p.rect_filled(rail, CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 }, c.rail);
+    for i in 0..3 {
+        p.circle_filled(rail.center_top() + Vec2::new(0.0, 12.0 + i as f32 * 16.0), 5.0, c.sidebar.lerp_to_gamma(c.text_faint, 0.4));
+    }
+    let side = Rect::from_min_size(pic.min + Vec2::new(18.0, 0.0), Vec2::new(40.0, pic.height()));
+    p.rect_filled(side, 0.0, c.sidebar);
+    p.rect_filled(Rect::from_min_size(side.min + Vec2::new(4.0, 10.0), Vec2::new(32.0, 10.0)), CornerRadius::same(3), c.selected);
+    for i in 0..3 {
+        let y = side.top() + 30.0 + i as f32 * 13.0;
+        p.rect_filled(Rect::from_min_size(Pos2::new(side.left() + 6.0, y), Vec2::new(24.0 - i as f32 * 4.0, 4.0)), CornerRadius::same(2), c.text_muted);
+    }
+    for (i, (w, col)) in [(56.0, c.text_strong), (76.0, c.text), (44.0, c.text), (64.0, c.text_muted)].iter().enumerate() {
+        let y = pic.top() + 12.0 + i as f32 * 12.0;
+        p.rect_filled(Rect::from_min_size(Pos2::new(side.right() + 10.0, y), Vec2::new(*w, 4.0)), CornerRadius::same(2), *col);
+    }
+    let input = Rect::from_min_max(Pos2::new(side.right() + 8.0, pic.bottom() - 18.0), Pos2::new(pic.right() - 8.0, pic.bottom() - 6.0));
+    p.rect_filled(input, CornerRadius::same(4), c.input);
+    p.circle_filled(Pos2::new(input.right() - 7.0, input.center().y), 3.5, c.accent_strong);
+    let stroke = if selected {
+        Stroke::new(2.0, pal().accent_strong)
+    } else if resp.hovered() {
+        Stroke::new(1.0, pal().text_muted)
+    } else {
+        Stroke::new(1.0, pal().border)
+    };
+    p.rect_stroke(pic, CornerRadius::same(8), stroke, egui::StrokeKind::Outside);
+    let col = if selected { pal().text_strong } else { pal().text_muted };
+    p.text(Pos2::new(rect.left() + 2.0, pic.bottom() + 15.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), col);
+    resp
+}
+
+impl App {
+    fn general_page(&mut self, ui: &mut egui::Ui) {
+        card(ui, "Notifications", None, |ui| {
+            switch_row(ui, &mut self.prefs.notifications, "Desktop notifications", "For new messages while the window isn't focused.");
+            switch_row(ui, &mut self.prefs.notify_preview, "Show message text", "Off shows just \"New message\", so nothing private appears on screen.");
+        });
+        card(ui, "Privacy", None, |ui| {
+            switch_row(ui, &mut self.prefs.typing_notices, "Typing indicator", "Let people see when you're typing.");
+            switch_row(
+                ui,
+                &mut self.prefs.public_receipts,
+                "Read receipts",
+                "Let people see what you've read. Off still keeps your other devices in sync.",
+            );
+            switch_row(ui, &mut self.prefs.link_previews, "Link previews", "Fetched by your server, so linked sites never see your IP address.");
+            if self.shared.previews_off.load(Ordering::Relaxed) {
+                ui.label(RichText::new("Your server has link previews turned off.").small().color(pal().yellow));
+            }
+        });
+        card(ui, "Encryption", None, |ui| {
+            match self.verified {
+                Some(true) => {
+                    ui.horizontal(|ui| {
+                        theme::icon_label(ui, Icon::Shield, 16.0, pal().green);
+                        ui.label(RichText::new("This session is verified").color(pal().green));
+                    });
+                }
+                Some(false) => {
+                    ui.horizontal(|ui| {
+                        theme::icon_label(ui, Icon::Warn, 16.0, pal().yellow);
+                        ui.label(RichText::new("This session is not verified").color(pal().yellow));
+                    });
+                }
+                None => {}
+            }
+            ui.label(
+                RichText::new("Enter your recovery key to verify this session and read older encrypted messages.")
+                    .small()
+                    .color(pal().text_muted),
+            );
+            ui.horizontal(|ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.recovery_key).password(true).desired_width(320.0).hint_text("Recovery key"),
+                );
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui.button("Verify").clicked() || enter) && !self.recovery_key.is_empty() {
+                    let key = std::mem::take(&mut self.recovery_key);
+                    self.send(Cmd::Recover { key });
+                }
+            });
+        });
+        card(ui, "Files", None, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Ask before uploading files over").color(pal().text_muted));
+                ui.add(egui::DragValue::new(&mut self.prefs.upload_limit_gb).range(0.01..=1000.0).speed(0.05).suffix(" GB"));
+            });
+            if let Some(max) = *self.shared.server_max_upload.lock() {
+                let part = max.saturating_sub(64 * 1024).clamp(1024 * 1024, 90 * 1024 * 1024);
+                ui.label(
+                    RichText::new(format!(
+                        "Your server takes up to {} per upload. Bigger files are sent in {} parts that only this app can put back together.",
+                        crate::files::human_size(max),
+                        crate::files::human_size(part)
+                    ))
+                    .small()
+                    .color(pal().text_faint),
+                );
+            }
+        });
+        card(ui, "Account", None, |ui| {
+            if let Some((u, d)) = &self.me {
+                ui.label(RichText::new(u).strong().color(pal().text_strong));
+                ui.label(RichText::new(format!("Device {d}")).small().color(pal().text_muted));
+            }
+            if !self.status.is_empty() {
+                ui.label(RichText::new(&self.status).small().color(pal().text_faint));
+            }
+            ui.add_space(4.0);
+            if theme::pill(ui, "Log out", pal().red).clicked() {
+                self.send(Cmd::Logout);
+                self.settings_open = false;
+            }
+        });
+        card(ui, "About", None, |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                theme::paint_logo(ui.painter(), &self.logo.mark, r, pal().text_strong);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(theme::APP_NAME).strong().color(pal().text_strong));
+                    ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).small().color(pal().text_muted));
+                });
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Built on matrix-rust-sdk, LiveKit and egui. Icons by Phosphor (MIT), emoji by Twemoji (CC-BY 4.0), \
+                     noise suppression by RNNoise (BSD).",
+                )
+                .small()
+                .color(pal().text_faint),
+            );
+        });
+    }
+
+    fn set_theme(&mut self, ctx: &egui::Context) {
+        theme::apply(ctx, &self.prefs.theme);
+        self.save_prefs();
+    }
+
+    fn appearance_page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        card(ui, "Theme", None, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
+                for t in crate::themes::THEMES {
+                    if theme_preview(ui, t.name, &t.palette, self.prefs.theme.name == t.name).clicked() {
+                        self.prefs.theme.name = t.name.into();
+                        self.set_theme(&ctx);
+                    }
+                }
+                let custom = self.prefs.theme.custom.unwrap_or_else(|| self.prefs.theme.palette());
+                if theme_preview(ui, "Custom", &custom, self.prefs.theme.name == "Custom").clicked() {
+                    self.prefs.theme.custom = Some(custom);
+                    self.prefs.theme.name = "Custom".into();
+                    self.set_theme(&ctx);
+                }
+            });
+        });
+
+        card(ui, "Custom theme", None, |ui| {
+            if self.prefs.theme.name != "Custom" {
+                ui.label(RichText::new("Start from the theme you're using, then change any colour.").color(pal().text_muted));
+                ui.add_space(4.0);
+                if theme::pill(ui, "Customize this theme", pal().accent).clicked() {
+                    self.prefs.theme.custom = Some(self.prefs.theme.palette());
+                    self.prefs.theme.name = "Custom".into();
+                    self.set_theme(&ctx);
+                }
+            } else {
+                let mut c = self.prefs.theme.custom.unwrap_or(crate::themes::DEFAULT);
+                let before = c;
+                egui::Grid::new("custom-theme").num_columns(4).spacing(Vec2::new(14.0, 8.0)).show(ui, |ui| {
+                    for (i, (field, label)) in crate::themes::FIELDS.iter().enumerate() {
+                        if let Some(col) = c.field_mut(field) {
+                            ui.color_edit_button_srgba(col);
+                            ui.label(RichText::new(*label).color(pal().text_muted));
+                        }
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                switch_row(ui, &mut c.dark, "Dark theme", "Tells the system (scrollbars, pickers) which way round your colours are.");
+                if c != before {
+                    self.prefs.theme.custom = Some(c);
+                    theme::apply(&ctx, &self.prefs.theme);
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Copy theme").on_hover_text("Copies the colours as text you can share").clicked() {
+                        if let Ok(j) = serde_json::to_string(&c) {
+                            ctx.copy_text(j);
+                        }
+                    }
+                    if ui.button("Paste theme").on_hover_text("Paste colours someone shared").clicked() {
+                        self.settings.theme_paste_error = None;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    }
+                });
+                // A paste lands as an input event on the next frame.
+                let pasted = ui.input(|i| {
+                    i.events.iter().find_map(|e| match e {
+                        egui::Event::Paste(t) if t.trim_start().starts_with('{') => Some(t.clone()),
+                        _ => None,
+                    })
+                });
+                if let Some(t) = pasted {
+                    match serde_json::from_str::<crate::themes::Palette>(t.trim()) {
+                        Ok(p) => {
+                            self.prefs.theme.custom = Some(p);
+                            self.set_theme(&ctx);
+                        }
+                        Err(_) => self.settings.theme_paste_error = Some("That isn't a theme.".into()),
+                    }
+                }
+                if let Some(e) = &self.settings.theme_paste_error {
+                    ui.label(RichText::new(e).small().color(pal().red));
+                }
+            }
+        });
+
+        card(ui, "Size", None, |ui| {
+            let mut pct = (self.prefs.theme.scale * 100.0).round();
+            if slider_row(ui, "Interface size", &mut pct, 80.0..=150.0, "%", 5.0) {
+                self.prefs.theme.scale = pct / 100.0;
+            }
+            if ui.input(|i| i.pointer.any_released()) && (ctx.zoom_factor() - self.prefs.theme.scale).abs() > 0.001 {
+                self.set_theme(&ctx);
+            }
+            ui.label(RichText::new("Ctrl + and Ctrl − also work.").small().color(pal().text_faint));
+        });
+    }
+
+    fn connections_page(&mut self, ui: &mut egui::Ui) {
+        if !self.settings.bridges_asked {
+            self.settings.bridges_asked = true;
+            self.send(Cmd::CheckBridges);
+        }
+        card(ui, "Other networks", None, |ui| {
+            ui.label(
+                RichText::new(
+                    "Bridges bring Discord, WhatsApp and other chats into this app as normal rooms. \
+                     They run on your server; once one is set up there, connect your account here.",
+                )
+                .color(pal().text_muted),
+            );
+            ui.add_space(4.0);
+            if ui.small_button("Check again").clicked() {
+                self.settings.bridges = None;
+                self.send(Cmd::CheckBridges);
+            }
+        });
+        let statuses = self.settings.bridges.clone();
+        for b in crate::bridges::BRIDGES {
+            let st = statuses.as_ref().and_then(|v| v.iter().find(|s| s.bot == b.bot).cloned());
+            egui::Frame::new()
+                .fill(pal().panel)
+                .stroke(Stroke::new(1.0, pal().border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        theme::icon_label(ui, b.icon, 26.0, pal().text_strong);
+                        ui.add_space(4.0);
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(b.name).strong().color(pal().text_strong));
+                                let (txt, col) = match &st {
+                                    None if statuses.is_none() => ("Checking…", pal().text_faint),
+                                    Some(s) if s.available && s.chat.is_some() => ("Chat open", pal().green),
+                                    Some(s) if s.available => ("Ready to connect", pal().green),
+                                    _ => ("Not set up on your server", pal().text_faint),
+                                };
+                                ui.label(RichText::new(txt).small().color(col));
+                            });
+                            ui.label(RichText::new(b.how).small().color(pal().text_muted));
+                        });
+                    });
+                    if let Some(s) = st.filter(|s| s.available) {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if theme::pill(ui, "Connect", pal().accent).clicked() {
+                                self.send(Cmd::BridgeCommand { bot: b.bot.into(), text: b.login.into() });
+                            }
+                            if let Some(room) = s.chat {
+                                if ui.button("Open chat").clicked() {
+                                    self.selected = Some(room.clone());
+                                    self.space_filter = None;
+                                    self.settings_open = false;
+                                    self.send(Cmd::OpenRoom(room));
+                                }
+                            }
+                            if ui.button("Help").clicked() {
+                                self.send(Cmd::BridgeCommand { bot: b.bot.into(), text: "help".into() });
+                            }
+                            if ui.button("Log out").clicked() {
+                                self.send(Cmd::BridgeCommand { bot: b.bot.into(), text: "logout".into() });
+                            }
+                        });
+                    }
+                });
+            ui.add_space(8.0);
+        }
+        ui.label(
+            RichText::new(
+                "Voice and video calls stay inside Matrix; no bridge carries Discord calls. \
+                 Logging in with your own Discord account isn't something Discord officially allows, \
+                 so there's a small risk to that account.",
+            )
+            .small()
+            .color(pal().text_faint),
+        );
     }
 }

@@ -14,7 +14,9 @@ use crate::{
     types::{Attachment, Body, Item, ReplyPreview, SendState, TextKind},
 };
 
-const ROW_HOVER: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x1f);
+fn row_hover() -> Color32 {
+    pal().main.lerp_to_gamma(pal().hover, 0.7)
+}
 const QUICK_REACTIONS: [&str; 16] =
     ["👍", "👎", "❤️", "😂", "😮", "😢", "😡", "🎉", "🔥", "👀", "✅", "❌", "🙏", "💯", "😎", "🤔"];
 
@@ -211,18 +213,18 @@ impl App {
                 egui::Image::new(&t).corner_radius(6).paint_at(ui, rect);
             }
             None => {
-                ui.painter().rect_filled(rect, 6, BG_INPUT);
+                ui.painter().rect_filled(rect, 6, pal().input);
                 if let Some(e) = self.image_failed(&key) {
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
                         "Couldn't load image",
                         FontId::proportional(12.0),
-                        TEXT_FAINT,
+                        pal().text_faint,
                     );
                     return resp.on_hover_text(e);
                 }
-                ui.put(Rect::from_center_size(rect.center(), Vec2::splat(18.0)), egui::Spinner::new().color(TEXT_FAINT));
+                ui.put(Rect::from_center_size(rect.center(), Vec2::splat(18.0)), egui::Spinner::new().color(pal().text_faint));
             }
         }
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -230,24 +232,24 @@ impl App {
 
     fn file_card(&mut self, ui: &mut egui::Ui, file: &Attachment, icon: Icon) {
         egui::Frame::new()
-            .fill(BG_SIDEBAR)
-            .stroke(Stroke::new(1.0, BG_SELECTED))
+            .fill(pal().sidebar)
+            .stroke(Stroke::new(1.0, pal().selected))
             .corner_radius(8)
             .inner_margin(Margin::same(10))
             .show(ui, |ui| {
                 ui.set_width(360.0_f32.min(ui.available_width()));
                 ui.horizontal(|ui| {
-                    theme::icon_label(ui, icon, 26.0, TEXT_MUTED);
+                    theme::icon_label(ui, icon, 26.0, pal().text_muted);
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
                         ui.set_max_width(230.0);
-                        ui.add(egui::Label::new(RichText::new(&file.name).strong().color(TEXT_STRONG)).truncate())
+                        ui.add(egui::Label::new(RichText::new(&file.name).strong().color(pal().text_strong)).truncate())
                             .on_hover_text(&file.name);
                         let mut meta = file.size.map(human_size).unwrap_or_default();
                         if file.parts.len() > 1 {
                             meta = format!("{meta} · {} parts", file.parts.len());
                         }
-                        ui.label(RichText::new(meta).small().color(TEXT_FAINT));
+                        ui.label(RichText::new(meta).small().color(pal().text_faint));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if theme::icon_button_sized(ui, Icon::Download, "Save to Downloads", false, false, 28.0).clicked() {
@@ -279,22 +281,22 @@ impl App {
         };
         ui.add_space(4.0);
         let resp = egui::Frame::new()
-            .fill(BG_SIDEBAR)
+            .fill(pal().sidebar)
             .corner_radius(6)
             .inner_margin(Margin { left: 14, right: 12, top: 8, bottom: 10 })
             .show(ui, |ui| {
                 ui.set_max_width(440.0_f32.min(ui.available_width()));
                 if let Some(site) = &preview.site {
-                    ui.label(RichText::new(site).small().color(TEXT_FAINT));
+                    ui.label(RichText::new(site).small().color(pal().text_faint));
                 }
                 if let Some(title) = &preview.title {
-                    let r = ui.add(egui::Link::new(RichText::new(title).strong().color(TEXT_STRONG))).on_hover_text(url);
+                    let r = ui.add(egui::Link::new(RichText::new(title).strong().color(pal().text_strong))).on_hover_text(url);
                     if r.clicked() && markdown::is_web_link(url) {
                         let _ = open::that_detached(url);
                     }
                 }
                 if let Some(d) = &preview.description {
-                    ui.add(egui::Label::new(RichText::new(d).small().color(TEXT_MUTED)).wrap());
+                    ui.add(egui::Label::new(RichText::new(d).small().color(pal().text_muted)).wrap());
                 }
                 if let Some(img) = &preview.image {
                     ui.add_space(4.0);
@@ -318,7 +320,7 @@ impl App {
         ui.painter().rect_filled(
             Rect::from_min_size(r.min, Vec2::new(3.0, r.height())),
             CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 },
-            TEXT_FAINT,
+            pal().text_faint,
         );
     }
 
@@ -344,30 +346,30 @@ impl App {
         let mut dismiss = Vec::new();
         for (id, name, done, total, state, note, cancel) in rows {
             egui::Frame::new()
-                .fill(BG_SIDEBAR)
+                .fill(pal().sidebar)
                 .corner_radius(8)
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        theme::icon_label(ui, Icon::File, 18.0, TEXT_MUTED);
+                        theme::icon_label(ui, Icon::File, 18.0, pal().text_muted);
                         ui.vertical(|ui| {
                             ui.set_max_width((ui.available_width() - 40.0).max(100.0));
                             ui.horizontal(|ui| {
-                                ui.add(egui::Label::new(RichText::new(&name).color(TEXT_STRONG)).truncate());
+                                ui.add(egui::Label::new(RichText::new(&name).color(pal().text_strong)).truncate());
                                 let line = match &state {
-                                    TransferState::Failed(e) => RichText::new(format!("Upload failed: {e}")).small().color(RED),
+                                    TransferState::Failed(e) => RichText::new(format!("Upload failed: {e}")).small().color(pal().red),
                                     _ => RichText::new(format!("{} of {}", human_size(done), human_size(total)))
                                         .small()
-                                        .color(TEXT_FAINT),
+                                        .color(pal().text_faint),
                                 };
                                 ui.label(line);
                             });
                             if state == TransferState::Running {
                                 let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
-                                ui.add(egui::ProgressBar::new(frac).desired_height(5.0).fill(TEXT_MUTED));
+                                ui.add(egui::ProgressBar::new(frac).desired_height(5.0).fill(pal().text_muted));
                             }
                             if let Some(n) = &note {
-                                ui.label(RichText::new(n).small().color(TEXT_FAINT));
+                                ui.label(RichText::new(n).small().color(pal().text_faint));
                             }
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -412,7 +414,7 @@ impl App {
                 2 => format!("{} and {} are typing…", typing[0], typing[1]),
                 n => format!("{n} people are typing…"),
             };
-            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, t, FontId::proportional(12.0), TEXT_MUTED);
+            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, t, FontId::proportional(12.0), pal().text_muted);
         }
         self.upload_rows(ui, &rid);
 
@@ -433,18 +435,18 @@ impl App {
         let has_bar = bar.is_some();
         if let Some((icon, title, sub)) = bar {
             egui::Frame::new()
-                .fill(BG_SIDEBAR)
+                .fill(pal().sidebar)
                 .corner_radius(CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 })
                 .inner_margin(Margin::symmetric(12, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        theme::icon_label(ui, icon, 13.0, TEXT_MUTED);
-                        ui.label(RichText::new(title).small().strong().color(TEXT));
+                        theme::icon_label(ui, icon, 13.0, pal().text_muted);
+                        ui.label(RichText::new(title).small().strong().color(pal().text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if theme::icon_button_sized(ui, Icon::Close, "Cancel", false, false, 20.0).clicked() {
                                 cancel_bar = true;
                             }
-                            ui.add(egui::Label::new(RichText::new(sub).small().color(TEXT_FAINT)).truncate());
+                            ui.add(egui::Label::new(RichText::new(sub).small().color(pal().text_faint)).truncate());
                         });
                     });
                 });
@@ -467,7 +469,7 @@ impl App {
         }
         let mut changed = false;
         let radius = if has_bar { CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 } } else { CornerRadius::same(8) };
-        egui::Frame::new().fill(BG_INPUT).corner_radius(radius).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+        egui::Frame::new().fill(pal().input).corner_radius(radius).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 if theme::icon_button_sized(ui, Icon::Attach, "Upload files (or drop / paste them)", false, false, 26.0).clicked() {
                     self.send(Cmd::PickFiles(rid.clone()));
@@ -492,7 +494,7 @@ impl App {
             }
             self.chat.reply_to = None;
         }
-        if changed {
+        if changed && self.prefs.typing_notices {
             let now = ui.input(|i| i.time);
             if self.composer.trim().is_empty() {
                 if self.chat.typing_sent.take().is_some() {
@@ -533,15 +535,15 @@ impl App {
                 if !tl.at_start {
                     ui.vertical_centered(|ui| {
                         if busy {
-                            ui.add(egui::Spinner::new().color(TEXT_FAINT));
+                            ui.add(egui::Spinner::new().color(pal().text_faint));
                         } else if ui.button("Load older messages").clicked() {
                             want_older = true;
                         }
                     });
                 } else if !tl.items.is_empty() {
                     egui::Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
-                        ui.label(RichText::new(&room.name).size(20.0).strong().color(TEXT_STRONG));
-                        ui.label(RichText::new("This is the start of the room.").color(TEXT_FAINT));
+                        ui.label(RichText::new(&room.name).size(20.0).strong().color(pal().text_strong));
+                        ui.label(RichText::new("This is the start of the room.").color(pal().text_faint));
                     });
                 }
                 let mut prev: Option<(String, u64)> = None;
@@ -573,7 +575,7 @@ impl App {
             if let Some(last) = tl.items.iter().rev().find_map(|i| i.event_id.clone()) {
                 if self.chat.read_marked.get(&rid) != Some(&last) {
                     self.chat.read_marked.insert(rid.clone(), last);
-                    self.send(Cmd::MarkRead(rid.clone()));
+                    self.send(Cmd::MarkRead { room: rid.clone(), public: self.prefs.public_receipts });
                 }
             }
         }
@@ -596,15 +598,15 @@ impl App {
                     ui.set_max_width(ui.available_width());
                     if !grouped && !matches!(it.body, Body::Info(_)) {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&it.sender_name).strong().color(TEXT_STRONG)).on_hover_text(&it.sender);
-                            ui.label(RichText::new(fmt_time(it.ts_ms)).small().color(TEXT_FAINT));
+                            ui.label(RichText::new(&it.sender_name).strong().color(pal().text_strong)).on_hover_text(&it.sender);
+                            ui.label(RichText::new(fmt_time(it.ts_ms)).small().color(pal().text_faint));
                         });
                     }
                     if let Some(r) = &it.reply {
                         ui.horizontal(|ui| {
-                            theme::icon_label(ui, Icon::Reply, 12.0, TEXT_FAINT);
-                            ui.label(RichText::new(&r.sender_name).small().strong().color(TEXT_MUTED));
-                            ui.add(egui::Label::new(RichText::new(&r.text).small().color(TEXT_FAINT)).truncate());
+                            theme::icon_label(ui, Icon::Reply, 12.0, pal().text_faint);
+                            ui.label(RichText::new(&r.sender_name).small().strong().color(pal().text_muted));
+                            ui.add(egui::Label::new(RichText::new(&r.text).small().color(pal().text_faint)).truncate());
                         });
                     }
                     self.body(ui, it);
@@ -613,16 +615,16 @@ impl App {
                         ui.label(
                             RichText::new(format!("{n} {} in a thread", if n == 1 { "reply" } else { "replies" }))
                                 .small()
-                                .color(TEXT_MUTED),
+                                .color(pal().text_muted),
                         );
                     }
                     match &it.send {
                         SendState::Sent => {}
                         SendState::Sending => {
-                            ui.label(RichText::new("Sending…").small().color(TEXT_FAINT));
+                            ui.label(RichText::new("Sending…").small().color(pal().text_faint));
                         }
                         SendState::Failed(e) => {
-                            ui.label(RichText::new(format!("Not sent: {e}")).small().color(RED));
+                            ui.label(RichText::new(format!("Not sent: {e}")).small().color(pal().red));
                         }
                     }
                     if !it.reactions.is_empty() {
@@ -639,14 +641,14 @@ impl App {
         let hovered = !self.modal_open()
             && (over_toolbar || pointer.is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p)));
         if hovered && !matches!(it.body, Body::Info(_)) {
-            ui.painter().set(inner.inner, egui::Shape::rect_filled(rect, 0.0, ROW_HOVER));
+            ui.painter().set(inner.inner, egui::Shape::rect_filled(rect, 0.0, row_hover()));
             if grouped {
                 ui.painter().text(
                     Pos2::new(rect.left() + 16.0, rect.top() + 4.0),
                     Align2::LEFT_TOP,
                     fmt_time(it.ts_ms),
                     FontId::proportional(10.0),
-                    TEXT_FAINT,
+                    pal().text_faint,
                 );
             }
             self.row_toolbar(ui, rid, it, rect);
@@ -659,15 +661,15 @@ impl App {
         let caption = |app: &mut App, ui: &mut egui::Ui, c: &Option<String>| {
             if let Some(c) = c {
                 let d = app.doc_for(&format!("{}-cap", it.id), c);
-                markdown::show(ui, &d, TEXT, 14.5, false);
+                markdown::show(ui, &d, pal().text, 14.5, false);
             }
         };
         match &it.body {
             Body::Text { text, kind } => {
                 let (color, italic) = match kind {
-                    TextKind::Notice => (TEXT_MUTED, false),
-                    TextKind::Emote => (TEXT, true),
-                    TextKind::Text => (TEXT, false),
+                    TextKind::Notice => (pal().text_muted, false),
+                    TextKind::Emote => (pal().text, true),
+                    TextKind::Text => (pal().text, false),
                 };
                 let shown = if *kind == TextKind::Emote { format!("{} {text}", it.sender_name) } else { text.clone() };
                 if it.big_emoji && *kind == TextKind::Text {
@@ -680,7 +682,7 @@ impl App {
                                 }
                             });
                             if it.edited {
-                                ui.label(RichText::new("(edited)").small().color(TEXT_FAINT));
+                                ui.label(RichText::new("(edited)").small().color(pal().text_faint));
                             }
                             return;
                         }
@@ -690,7 +692,7 @@ impl App {
                 let doc = self.doc_for(&it.id, &shown);
                 markdown::show(ui, &doc, color, size, italic);
                 if it.edited {
-                    ui.label(RichText::new("(edited)").small().color(TEXT_FAINT));
+                    ui.label(RichText::new("(edited)").small().color(pal().text_faint));
                 }
                 if self.prefs.link_previews && !self.shared.previews_off.load(Ordering::Relaxed) {
                     for url in doc.links.iter().take(2) {
@@ -713,7 +715,7 @@ impl App {
                     let r = self.image_view(ui, file, None, None, Vec2::new(420.0, 240.0));
                     let c = r.rect.center();
                     ui.painter().circle_filled(c, 22.0, Color32::from_black_alpha(170));
-                    crate::icons::paint(ui.painter(), crate::icons::square(c + Vec2::new(2.0, 0.0), 18.0), Icon::Play, TEXT_STRONG);
+                    crate::icons::paint(ui.painter(), crate::icons::square(c + Vec2::new(2.0, 0.0), 18.0), Icon::Play, pal().text_strong);
                     if r.on_hover_text("Play in your video player").clicked() {
                         self.send(Cmd::Download { file: file.clone(), open: true });
                     }
@@ -730,17 +732,17 @@ impl App {
                 caption(self, ui, cap);
             }
             Body::Redacted => {
-                ui.label(RichText::new("Message deleted").italics().color(TEXT_FAINT));
+                ui.label(RichText::new("Message deleted").italics().color(pal().text_faint));
             }
             Body::Utd => {
                 ui.label(
                     RichText::new("Can't decrypt this message yet. If it stays like this, enter your recovery key in Settings.")
                         .italics()
-                        .color(TEXT_FAINT),
+                        .color(pal().text_faint),
                 );
             }
             Body::Info(t) => {
-                ui.label(RichText::new(format!("{t} · {}", fmt_time(it.ts_ms))).small().color(TEXT_FAINT));
+                ui.label(RichText::new(format!("{t} · {}", fmt_time(it.ts_ms))).small().color(pal().text_faint));
             }
             Body::DayDivider => {}
         }
@@ -753,16 +755,16 @@ impl App {
             ui.spacing_mut().item_spacing.x = 4.0;
             for r in &it.reactions {
                 let (fill, stroke) = if r.mine {
-                    (BG_SELECTED, Stroke::new(1.0, TEXT_MUTED))
+                    (pal().selected, Stroke::new(1.0, pal().text_muted))
                 } else {
-                    (BG_SIDEBAR, Stroke::new(1.0, BG_SELECTED))
+                    (pal().sidebar, Stroke::new(1.0, pal().selected))
                 };
                 let btn = match self.emoji_tex(ui.ctx(), &r.key) {
                     Some(t) => egui::Button::image_and_text(
                         egui::Image::new(&t).fit_to_exact_size(Vec2::splat(16.0)),
-                        RichText::new(r.count.to_string()).size(13.0).color(TEXT),
+                        RichText::new(r.count.to_string()).size(13.0).color(pal().text),
                     ),
-                    None => egui::Button::new(RichText::new(format!("{}  {}", r.key, r.count)).size(13.0).color(TEXT)),
+                    None => egui::Button::new(RichText::new(format!("{}  {}", r.key, r.count)).size(13.0).color(pal().text)),
                 };
                 let b = ui
                     .add(btn.fill(fill).stroke(stroke).corner_radius(8).min_size(Vec2::new(0.0, 24.0)))
@@ -795,8 +797,8 @@ impl App {
             .fixed_pos(pos)
             .show(ui.ctx(), |ui| {
                 egui::Frame::new()
-                    .fill(BG_SIDEBAR)
-                    .stroke(Stroke::new(1.0, BG_SELECTED))
+                    .fill(pal().sidebar)
+                    .stroke(Stroke::new(1.0, pal().selected))
                     .corner_radius(6)
                     .inner_margin(Margin::same(3))
                     .show(ui, |ui| {
@@ -884,13 +886,13 @@ impl App {
             egui::Area::new(egui::Id::unique("drop-overlay")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
                 let (r, _) = ui.allocate_exact_size(screen.size(), Sense::hover());
                 ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(200));
-                ui.painter().rect_stroke(r.shrink(24.0), 12, Stroke::new(2.0, TEXT_MUTED), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(r.shrink(24.0), 12, Stroke::new(2.0, pal().text_muted), egui::StrokeKind::Inside);
                 ui.painter().text(
                     r.center(),
                     Align2::CENTER_CENTER,
                     format!("Drop to upload to {name}"),
                     FontId::proportional(22.0),
-                    TEXT_STRONG,
+                    pal().text_strong,
                 );
             });
         }
@@ -915,8 +917,8 @@ impl App {
             .constrain(true)
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(BG_SIDEBAR)
-                    .stroke(Stroke::new(1.0, BG_SELECTED))
+                    .fill(pal().sidebar)
+                    .stroke(Stroke::new(1.0, pal().selected))
                     .corner_radius(8)
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
@@ -967,10 +969,10 @@ impl App {
             .fixed_size(Vec2::new(360.0, 0.0))
             .frame(egui::Frame::window(&ctx.global_style()).inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
-                ui.label(RichText::new("This removes the message for everyone. It can't be undone.").color(TEXT_MUTED));
+                ui.label(RichText::new("This removes the message for everyone. It can't be undone.").color(pal().text_muted));
                 ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::pill(ui, "Delete", RED).clicked() {
+                    if theme::pill(ui, "Delete", pal().red).clicked() {
                         self.send(Cmd::Redact { room: room.clone(), event_id: eid.clone() });
                         close = true;
                     }
@@ -1000,9 +1002,9 @@ impl App {
             .frame(egui::Frame::window(&ctx.global_style()).inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    theme::icon_label(ui, Icon::File, 18.0, TEXT_MUTED);
-                    ui.add(egui::Label::new(RichText::new(&name).strong().color(TEXT_STRONG)).truncate());
-                    ui.label(RichText::new(human_size(size)).color(TEXT_MUTED));
+                    theme::icon_label(ui, Icon::File, 18.0, pal().text_muted);
+                    ui.add(egui::Label::new(RichText::new(&name).strong().color(pal().text_strong)).truncate());
+                    ui.label(RichText::new(human_size(size)).color(pal().text_muted));
                 });
                 ui.add_space(8.0);
                 ui.label(
@@ -1010,7 +1012,7 @@ impl App {
                         "It's beyond the {} default limit. You can still upload it: it will take a while and uses space on your server.",
                         human_size(limit)
                     ))
-                    .color(TEXT),
+                    .color(pal().text),
                 );
                 ui.add_space(4.0);
                 ui.label(
@@ -1019,14 +1021,14 @@ impl App {
                         human_size(part)
                     ))
                     .small()
-                    .color(TEXT_FAINT),
+                    .color(pal().text_faint),
                 );
                 if waiting > 0 {
-                    ui.label(RichText::new(format!("{waiting} more large file(s) waiting after this one.")).small().color(TEXT_FAINT));
+                    ui.label(RichText::new(format!("{waiting} more large file(s) waiting after this one.")).small().color(pal().text_faint));
                 }
                 ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::pill(ui, "Upload anyway", ACCENT).clicked() {
+                    if theme::pill(ui, "Upload anyway", pal().accent).clicked() {
                         choice = Some(true);
                     }
                     if ui.button("Cancel").clicked() {
@@ -1064,18 +1066,18 @@ impl App {
                     egui::Image::new(t).corner_radius(4).paint_at(ui, r);
                 }
                 None => {
-                    ui.put(Rect::from_center_size(area.center(), Vec2::splat(28.0)), egui::Spinner::new().color(TEXT_MUTED));
+                    ui.put(Rect::from_center_size(area.center(), Vec2::splat(28.0)), egui::Spinner::new().color(pal().text_muted));
                 }
             }
             if let Some(e) = self.image_failed(&full) {
-                ui.painter().text(area.center_bottom(), Align2::CENTER_BOTTOM, format!("Full size failed: {e}"), FontId::proportional(12.0), TEXT_FAINT);
+                ui.painter().text(area.center_bottom(), Align2::CENTER_BOTTOM, format!("Full size failed: {e}"), FontId::proportional(12.0), pal().text_faint);
             }
             ui.painter().text(
                 Pos2::new(rect.left() + 20.0, rect.top() + 24.0),
                 Align2::LEFT_CENTER,
                 &file.name,
                 FontId::proportional(14.0),
-                TEXT_STRONG,
+                pal().text_strong,
             );
             let bar = Rect::from_min_size(Pos2::new(rect.right() - 120.0, rect.top() + 8.0), Vec2::new(110.0, 32.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(Layout::right_to_left(Align::Center)), |ui| {
@@ -1119,15 +1121,15 @@ impl App {
             .show(ctx, |ui| {
                 for (id, name, done, total, state, path, cancel) in rows {
                     egui::Frame::new()
-                        .fill(BG_SIDEBAR)
-                        .stroke(Stroke::new(1.0, BG_SELECTED))
+                        .fill(pal().sidebar)
+                        .stroke(Stroke::new(1.0, pal().selected))
                         .corner_radius(8)
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_width(320.0);
                             ui.horizontal(|ui| {
-                                theme::icon_label(ui, Icon::Download, 16.0, TEXT_MUTED);
-                                ui.add(egui::Label::new(RichText::new(&name).color(TEXT_STRONG)).truncate());
+                                theme::icon_label(ui, Icon::Download, 16.0, pal().text_muted);
+                                ui.add(egui::Label::new(RichText::new(&name).color(pal().text_strong)).truncate());
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let tip = if state == TransferState::Running { "Cancel" } else { "Dismiss" };
                                     if theme::icon_button_sized(ui, Icon::Close, tip, false, false, 20.0).clicked() {
@@ -1139,12 +1141,12 @@ impl App {
                             match &state {
                                 TransferState::Running => {
                                     let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
-                                    ui.add(egui::ProgressBar::new(frac).desired_height(5.0).fill(TEXT_MUTED));
-                                    ui.label(RichText::new(format!("{} of {}", human_size(done), human_size(total))).small().color(TEXT_FAINT));
+                                    ui.add(egui::ProgressBar::new(frac).desired_height(5.0).fill(pal().text_muted));
+                                    ui.label(RichText::new(format!("{} of {}", human_size(done), human_size(total))).small().color(pal().text_faint));
                                 }
                                 TransferState::Done => {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new("Saved to Downloads").small().color(GREEN));
+                                        ui.label(RichText::new("Saved to Downloads").small().color(pal().green));
                                         if let Some(p) = &path {
                                             if ui.small_button("Show in folder").clicked() {
                                                 if let Some(dir) = p.parent() {
@@ -1158,7 +1160,7 @@ impl App {
                                     });
                                 }
                                 TransferState::Failed(e) => {
-                                    ui.add(egui::Label::new(RichText::new(format!("Download failed: {e}")).small().color(RED)).wrap());
+                                    ui.add(egui::Label::new(RichText::new(format!("Download failed: {e}")).small().color(pal().red)).wrap());
                                 }
                                 TransferState::Cancelled => {}
                             }
@@ -1175,13 +1177,13 @@ impl App {
 fn day_divider(ui: &mut egui::Ui, ts: u64) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
     let p = ui.painter();
-    let galley = p.layout_no_wrap(fmt_day(ts), FontId::proportional(11.5), TEXT_FAINT);
+    let galley = p.layout_no_wrap(fmt_day(ts), FontId::proportional(11.5), pal().text_faint);
     let half = galley.size().x / 2.0 + 10.0;
     let y = r.center().y;
-    let stroke = Stroke::new(1.0, BG_SELECTED);
+    let stroke = Stroke::new(1.0, pal().selected);
     p.hline((r.left() + 16.0)..=(r.center().x - half), y, stroke);
     p.hline((r.center().x + half)..=(r.right() - 16.0), y, stroke);
-    p.galley(Pos2::new(r.center().x - galley.size().x / 2.0, y - galley.size().y / 2.0), galley, TEXT_FAINT);
+    p.galley(Pos2::new(r.center().x - galley.size().x / 2.0, y - galley.size().y / 2.0), galley, pal().text_faint);
 }
 
 /// Renders a mock chat screen offscreen (software rasteriser, no window) for eyeballing:
@@ -1231,7 +1233,7 @@ mod shot {
     }
 
     fn rasterise(prims: Vec<egui::ClippedPrimitive>, tex: &HashMap<TextureId, (usize, usize, Vec<Color32>)>, w: usize, h: usize) -> Vec<[f32; 3]> {
-        let bg = BG_RAIL;
+        let bg = pal().rail;
         let mut px = vec![[bg.r() as f32, bg.g() as f32, bg.b() as f32]; w * h];
         for cp in prims {
             let Primitive::Mesh(m) = cp.primitive else { continue };
@@ -1288,7 +1290,12 @@ mod shot {
         let (cmd, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
         let (_ev_tx, ev) = std::sync::mpsc::channel();
         let shared = Shared::new();
-        let mut app = App::build(&ctx, cmd, ev, Media::new(), shared.clone(), Prefs::default());
+        let mut prefs = Prefs::default();
+        if let Ok(t) = std::env::var("THEME") {
+            prefs.theme.name = t;
+        }
+        let mut app = App::build(&ctx, cmd, ev, Media::new(), shared.clone(), prefs);
+        let login = std::env::var("LOGIN").is_ok();
         let rid = OwnedRoomId::try_from("!r:x").unwrap();
         app.me = Some(("@me:x".into(), "DEV".into()));
         app.rooms = vec![RoomEntry {
@@ -1301,6 +1308,21 @@ mod shot {
             in_call: vec![],
             bridge: None,
         }];
+        let mk = |id: &str, name: &str, bridge: Option<&str>, unread: u64| RoomEntry {
+            id: OwnedRoomId::try_from(id).unwrap(),
+            name: name.into(),
+            kind: RoomKind::Normal,
+            children: vec![],
+            unread,
+            encrypted: true,
+            in_call: vec![],
+            bridge: bridge.map(Into::into),
+        };
+        app.rooms.push(mk("!b:x", "memes", None, 3));
+        app.rooms.push(mk("!c:x", "Alex (Discord)", Some("Discord"), 1));
+        app.rooms.push(mk("!d:x", "Family", Some("WhatsApp"), 0));
+        app.rooms.push(mk("!e:x", "Jordan", Some("Signal"), 0));
+        app.rooms.push(RoomEntry { kind: RoomKind::Space, name: "Game Night".into(), ..mk("!s:x", "", None, 0) });
         app.selected = Some(rid.clone());
         let t0 = chrono::Local::now().timestamp_millis() as u64 - 3_600_000;
         let mut items = vec![
@@ -1372,8 +1394,21 @@ mod shot {
                 "video" => settings::Tab::Video,
                 "keybinds" => settings::Tab::Keybinds,
                 "general" => settings::Tab::General,
+                "appearance" => settings::Tab::Appearance,
+                "connections" => settings::Tab::Connections,
                 _ => settings::Tab::Voice,
             };
+            let bots = ["discordbot", "whatsappbot", "signalbot"];
+            app.settings.bridges = Some(
+                crate::bridges::BRIDGES
+                    .iter()
+                    .map(|b| crate::bridges::Status {
+                        bot: b.bot.into(),
+                        available: bots.contains(&b.bot),
+                        chat: (b.bot == "discordbot").then(|| rid.clone()),
+                    })
+                    .collect(),
+            );
             app.call.phase = CallPhase::Connected;
             let mut v = app.prefs.voice.clone();
             crate::dsp::apply_preset(&mut v, "Broadcast");
@@ -1382,7 +1417,7 @@ mod shot {
         let hover = Pos2::new(700.0, std::env::var("HOVER_Y").ok().and_then(|v| v.parse().ok()).unwrap_or(330.0));
         let mut textures: HashMap<TextureId, (usize, usize, Vec<Color32>)> = HashMap::new();
         let mut last = None;
-        let passes = if settings_tab.is_some() { 16 } else { 4 };
+        let passes = if settings_tab.is_some() || login { 16 } else { 4 };
         for pass in 0..passes {
             let mut input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32))),
@@ -1438,6 +1473,10 @@ mod shot {
                 app.chat.oversize.push(Oversize { room: rid.clone(), path: "/tmp/movie-night-4k.mkv".into(), size: 4_200_000_000, reply_to: None });
             }
             let out = ctx.run_ui(input, |ui| {
+                if login {
+                    app.login_ui(ui);
+                    return;
+                }
                 app.rail(ui);
                 app.sidebar(ui);
                 app.main_area(ui);

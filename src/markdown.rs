@@ -5,7 +5,7 @@
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, Stroke, Ui, Vec2};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-use crate::theme::{BG_PANEL, TEXT_FAINT, TEXT_STRONG};
+use crate::theme::pal;
 
 #[derive(Clone, Default, Debug)]
 struct Style {
@@ -217,12 +217,12 @@ fn blocks(ui: &mut Ui, bs: &[Block], color: Color32, size: f32, italic: bool) {
                     2 => size * 1.3,
                     _ => size * 1.12,
                 };
-                inline(ui, runs, TEXT_STRONG, s, italic, true);
+                inline(ui, runs, pal().text_strong, s, italic, true);
             }
             Block::Code(text) => {
                 egui::Frame::new()
-                    .fill(BG_PANEL)
-                    .stroke(Stroke::new(1.0, Color32::from_gray(0x2a)))
+                    .fill(pal().panel)
+                    .stroke(Stroke::new(1.0, pal().border))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
@@ -243,7 +243,7 @@ fn blocks(ui: &mut Ui, bs: &[Block], color: Color32, size: f32, italic: bool) {
                     ui.painter().rect_filled(
                         egui::Rect::from_min_max(start, egui::pos2(start.x + 3.0, resp.rect.max.y)),
                         CornerRadius::same(2),
-                        TEXT_FAINT,
+                        pal().text_faint,
                     );
                 });
             }
@@ -254,7 +254,7 @@ fn blocks(ui: &mut Ui, bs: &[Block], color: Color32, size: f32, italic: bool) {
                             Some(n) => format!("{}.", n + i as u64),
                             None => "•".into(),
                         };
-                        ui.add_sized(Vec2::new(18.0, size + 4.0), egui::Label::new(RichText::new(marker).size(size).color(TEXT_FAINT)));
+                        ui.add_sized(Vec2::new(18.0, size + 4.0), egui::Label::new(RichText::new(marker).size(size).color(pal().text_faint)));
                         ui.vertical(|ui| blocks(ui, item, color, size, italic));
                     });
                 }
@@ -281,7 +281,7 @@ fn inline(ui: &mut Ui, runs: &[Run], color: Color32, size: f32, italic: bool, st
                 if r.style.bold || strong {
                     rt = rt.strong();
                     if !r.style.code {
-                        rt = rt.color(TEXT_STRONG);
+                        rt = rt.color(pal().text_strong);
                     }
                 }
                 if r.style.italic || italic {
@@ -295,7 +295,7 @@ fn inline(ui: &mut Ui, runs: &[Run], color: Color32, size: f32, italic: bool, st
                 }
                 match &r.style.link {
                     Some(url) => {
-                        let resp = ui.add(egui::Link::new(rt.color(TEXT_STRONG).underline()));
+                        let resp = ui.add(egui::Link::new(rt.color(pal().text_strong).underline()));
                         let resp = resp.on_hover_text(url);
                         if resp.clicked() && openable(url) {
                             let _ = open::that_detached(url);

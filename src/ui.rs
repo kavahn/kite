@@ -80,10 +80,17 @@ struct Prefs {
     /// Ask before uploading files bigger than this.
     upload_limit_gb: f32,
     link_previews: bool,
+    /// Show who wrote and what in desktop notifications (off = just "New message").
+    notify_preview: bool,
+    /// Let others see when you're typing.
+    typing_notices: bool,
+    /// Let others see what you've read (off = private read receipts, still synced to your devices).
+    public_receipts: bool,
     voice: crate::dsp::VoiceSettings,
     keybinds: crate::hotkeys::Keybinds,
     video: settings::VideoPrefs,
     camera: crate::camera::CameraSettings,
+    theme: crate::themes::ThemeChoice,
 }
 
 impl Default for Prefs {
@@ -95,10 +102,14 @@ impl Default for Prefs {
             notifications: true,
             upload_limit_gb: 1.0,
             link_previews: true,
+            notify_preview: true,
+            typing_notices: true,
+            public_receipts: true,
             voice: Default::default(),
             keybinds: Default::default(),
             video: Default::default(),
             camera: Default::default(),
+            theme: Default::default(),
         }
     }
 }
@@ -144,6 +155,7 @@ struct Tex {
 }
 
 pub struct App {
+    logo: theme::Logo,
     cmd: UnboundedSender<Cmd>,
     ev: std::sync::mpsc::Receiver<Ev>,
     media: Arc<Media>,
@@ -212,12 +224,14 @@ impl App {
         shared: Arc<Shared>,
         prefs: Prefs,
     ) -> Self {
-        theme::apply(ctx);
+        theme::install_fonts(ctx);
+        theme::apply(ctx, &prefs.theme);
         *media.gains.lock() = prefs.gains.clone();
         *media.master.lock() = prefs.master;
         media.set_voice(&prefs.voice);
         *media.camera_quality.lock() = prefs.video.camera_quality;
         Self {
+            logo: theme::Logo::load(ctx),
             cmd,
             ev,
             media,
@@ -335,6 +349,13 @@ impl App {
             }
             Ev::Verified(v) => self.verified = Some(v),
             Ev::Rooms(r) => self.rooms = r,
+            Ev::Bridges(b) => self.settings.bridges = Some(b),
+            Ev::Select(room) => {
+                self.selected = Some(room.clone());
+                self.space_filter = None;
+                self.settings_open = false;
+                self.send(Cmd::OpenRoom(room));
+            }
             Ev::Timeline { room, items, at_start, paginating } => {
                 if !paginating {
                     self.chat.loading_older.remove(&room);
@@ -351,7 +372,7 @@ impl App {
                     && recent(msg.ts_ms);
                 if notify {
                     let room_name = self.room(&room).map(|r| r.name.clone()).unwrap_or_default();
-                    desktop_notify(&room_name, &msg);
+                    desktop_notify(&room_name, &msg, self.prefs.notify_preview);
                 }
             }
             Ev::Picked { room, paths } => {
@@ -422,19 +443,24 @@ impl App {
     // ───────────────────────────── login ─────────────────────────────
 
     fn login_ui(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().frame(panel_frame(BG_RAIL, 0)).show(ui, |ui| {
-            let card = Vec2::new(400.0, 360.0);
+        egui::CentralPanel::default().frame(panel_frame(pal().rail, 0)).show(ui, |ui| {
+            let card = Vec2::new(400.0, 430.0);
             let rect = Rect::from_center_size(ui.max_rect().center(), card);
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 egui::Frame::new()
-                    .fill(BG_SIDEBAR)
-                    .stroke(Stroke::new(1.0, BG_SELECTED))
+                    .fill(pal().sidebar)
+                    .stroke(Stroke::new(1.0, pal().selected))
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::same(28))
                     .show(ui, |ui| {
                         ui.set_width(card.x - 56.0);
-                        ui.label(RichText::new("Sign in").size(22.0).strong().color(TEXT_STRONG));
-                        ui.label(RichText::new("Matrix account").color(TEXT_MUTED));
+                        let (lr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.0), Sense::hover());
+                        theme::paint_logo(ui.painter(), &self.logo.wide, lr, pal().text_strong);
+                        ui.add_space(14.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(RichText::new("Welcome back").size(22.0).strong().color(pal().text_strong));
+                            ui.label(RichText::new("Sign in with your Matrix account").color(pal().text_muted));
+                        });
                         ui.add_space(16.0);
                         let field = |ui: &mut egui::Ui, label: &str, val: &mut String, pw: bool| {
                             theme::section_label(ui, label);
@@ -456,10 +482,10 @@ impl App {
                             !self.logging_in,
                             egui::Button::new(
                                 RichText::new(if self.logging_in { "Signing in…" } else { "Sign in" })
-                                    .color(Color32::BLACK)
+                                    .color(pal().on_accent)
                                     .strong(),
                             )
-                            .fill(ACCENT_STRONG)
+                            .fill(pal().accent_strong)
                             .min_size(Vec2::new(ui.available_width(), 38.0)),
                         );
                         if (btn.clicked() || enter) && !self.logging_in && !self.login_user.is_empty() {
@@ -474,7 +500,7 @@ impl App {
                         }
                         if let Some(e) = &self.login_error {
                             ui.add_space(8.0);
-                            ui.label(RichText::new(e).color(RED).small());
+                            ui.label(RichText::new(e).color(pal().red).small());
                         }
                     });
             });
@@ -484,19 +510,19 @@ impl App {
     // ───────────────────────────── space rail ─────────────────────────────
 
     fn rail(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("rail").exact_size(68.0).resizable(false).frame(panel_frame(BG_RAIL, 0)).show(ui, |ui| {
+        egui::Panel::left("rail").exact_size(68.0).resizable(false).frame(panel_frame(pal().rail, 0)).show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     ui.add_space(12.0);
                     ui.vertical_centered(|ui| {
                         let home_sel = self.space_filter.is_none();
-                        if self.rail_icon(ui, "", "Home (rooms outside spaces)", home_sel, false, false).clicked() {
+                        if self.rail_icon(ui, "", "Home: rooms outside spaces", home_sel, false, false).clicked() {
                             self.space_filter = None;
                         }
                         ui.add_space(4.0);
                         let (r, _) = ui.allocate_exact_size(Vec2::new(28.0, 1.0), Sense::hover());
-                        ui.painter().rect_filled(r, 0.0, BG_SELECTED);
+                        ui.painter().rect_filled(r, 0.0, pal().selected);
                         ui.add_space(4.0);
                         let spaces: Vec<RoomEntry> =
                             self.rooms.iter().filter(|r| r.kind == RoomKind::Space).cloned().collect();
@@ -522,25 +548,25 @@ impl App {
         let icon = Rect::from_center_size(rect.center(), Vec2::splat(size));
         let hovered = resp.hovered();
         let radius = if selected || hovered { 12 } else { 22 };
-        let fill = if selected { BG_SELECTED } else if hovered { BG_HOVER } else { BG_SIDEBAR };
+        let fill = if selected { pal().selected } else if hovered { pal().hover } else { pal().sidebar };
         let p = ui.painter();
         p.rect_filled(icon, CornerRadius::same(radius), fill);
         let font = egui::FontId::proportional(if label.chars().count() > 2 { 13.0 } else { 16.0 });
-        let fg = if selected { TEXT_STRONG } else { TEXT_MUTED };
+        let fg = if selected { pal().text_strong } else { pal().text_muted };
         if label.is_empty() {
-            crate::icons::paint(p, crate::icons::square(icon.center(), 20.0), Icon::Home, fg);
+            theme::paint_logo(p, &self.logo.mark, crate::icons::square(icon.center(), 30.0), fg);
         } else {
             p.text(icon.center(), egui::Align2::CENTER_CENTER, label, font, fg);
         }
         let pill_h = if selected { 32.0 } else if hovered { 16.0 } else if unread { 6.0 } else { 0.0 };
         if pill_h > 0.0 {
             let pr = Rect::from_min_size(Pos2::new(rect.left(), rect.center().y - pill_h / 2.0), Vec2::new(3.0, pill_h));
-            p.rect_filled(pr, CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, TEXT_STRONG);
+            p.rect_filled(pr, CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, pal().text_strong);
         }
         if call {
             let c = icon.right_bottom() - Vec2::splat(5.0);
-            p.circle_filled(c, 6.0, BG_RAIL);
-            p.circle_filled(c, 4.0, GREEN);
+            p.circle_filled(c, 6.0, pal().rail);
+            p.circle_filled(c, 4.0, pal().green);
         }
         resp.on_hover_text(tooltip)
     }
@@ -562,7 +588,7 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("channels").exact_size(248.0).resizable(false).frame(panel_frame(BG_SIDEBAR, 0)).show(ui, |ui| {
+        egui::Panel::left("channels").exact_size(248.0).resizable(false).frame(panel_frame(pal().sidebar, 0)).show(ui, |ui| {
             let title = self
                 .space_filter
                 .as_ref()
@@ -571,10 +597,10 @@ impl App {
                 .unwrap_or_else(|| "Home".into());
             egui::Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(title).strong().size(15.0).color(TEXT_STRONG));
+                ui.label(RichText::new(title).strong().size(15.0).color(pal().text_strong));
             });
             let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-            ui.painter().rect_filled(r, 0.0, BG_RAIL);
+            ui.painter().rect_filled(r, 0.0, pal().rail);
 
             self.user_panel(ui);
 
@@ -599,7 +625,7 @@ impl App {
                 }
                 if self.rooms.is_empty() {
                     ui.add_space(20.0);
-                    ui.vertical_centered(|ui| ui.label(RichText::new("Syncing rooms…").color(TEXT_MUTED)));
+                    ui.vertical_centered(|ui| ui.label(RichText::new("Syncing rooms…").color(pal().text_muted)));
                 }
             });
         });
@@ -612,30 +638,26 @@ impl App {
         let row = Rect::from_min_size(rect.min + Vec2::new(8.0, 1.0), Vec2::new(width, 28.0));
         let p = ui.painter();
         if sel {
-            p.rect_filled(row, CornerRadius::same(4), BG_SELECTED);
+            p.rect_filled(row, CornerRadius::same(4), pal().selected);
         } else if resp.hovered() {
-            p.rect_filled(row, CornerRadius::same(4), BG_HOVER);
+            p.rect_filled(row, CornerRadius::same(4), pal().hover);
         }
         let voice = r.kind == RoomKind::Video || !r.in_call.is_empty();
-        let icon = if voice { Icon::Speaker } else { Icon::Hash };
-        let color = if sel || r.unread > 0 { TEXT_STRONG } else { TEXT_MUTED };
-        crate::icons::paint(p, crate::icons::square(row.left_center() + Vec2::new(16.0, 0.0), 13.0), icon, TEXT_FAINT);
+        let icon = match &r.bridge {
+            _ if voice => Icon::Speaker,
+            Some(net) => crate::bridges::icon_for(net),
+            None => Icon::Hash,
+        };
+        let color = if sel || r.unread > 0 { pal().text_strong } else { pal().text_muted };
+        crate::icons::paint(p, crate::icons::square(row.left_center() + Vec2::new(16.0, 0.0), 13.0), icon, pal().text_faint);
         let mut x_right = row.right() - 8.0;
         if r.unread > 0 && !sel {
             let txt = if r.unread > 99 { "99+".to_string() } else { r.unread.to_string() };
-            let g = p.layout_no_wrap(txt, egui::FontId::proportional(11.0), Color32::BLACK);
+            let g = p.layout_no_wrap(txt, egui::FontId::proportional(11.0), pal().on_accent);
             let w = g.size().x.max(8.0) + 10.0;
             let br = Rect::from_center_size(Pos2::new(x_right - w / 2.0, row.center().y), Vec2::new(w, 16.0));
-            p.rect_filled(br, CornerRadius::same(8), ACCENT_STRONG);
-            p.galley(br.center() - g.size() / 2.0, g, Color32::BLACK);
-            x_right -= w + 6.0;
-        }
-        if let Some(b) = &r.bridge {
-            let g = p.layout_no_wrap(b.clone(), egui::FontId::proportional(10.0), TEXT);
-            let w = g.size().x + 10.0;
-            let br = Rect::from_center_size(Pos2::new(x_right - w / 2.0, row.center().y), Vec2::new(w, 16.0));
-            p.rect_stroke(br, CornerRadius::same(4), Stroke::new(1.0, TEXT_FAINT), egui::StrokeKind::Inside);
-            p.galley(br.center() - g.size() / 2.0, g, TEXT);
+            p.rect_filled(br, CornerRadius::same(8), pal().accent_strong);
+            p.galley(br.center() - g.size() / 2.0, g, pal().on_accent);
             x_right -= w + 6.0;
         }
         let name_rect = Rect::from_min_max(row.min + Vec2::new(30.0, 0.0), Pos2::new(x_right, row.max.y));
@@ -650,7 +672,10 @@ impl App {
                 self.send(Cmd::JoinCall(r.id.clone()));
             }
         }
-        resp.on_hover_text(&r.name);
+        match &r.bridge {
+            Some(net) => resp.on_hover_text(format!("{} · bridged from {net}", r.name)),
+            None => resp.on_hover_text(&r.name),
+        };
     }
 
     fn voice_members(&mut self, ui: &mut egui::Ui, r: &RoomEntry) {
@@ -671,31 +696,31 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(38.0);
                 theme::avatar(ui, &seed, &name, 20.0, speaking);
-                ui.label(RichText::new(&name).color(if speaking { TEXT_STRONG } else { TEXT_MUTED }));
+                ui.label(RichText::new(&name).color(if speaking { pal().text_strong } else { pal().text_muted }));
                 if sharing {
                     theme::live_badge(ui);
                 }
                 if muted {
-                    theme::icon_label(ui, Icon::MicOff, 13.0, TEXT_FAINT);
+                    theme::icon_label(ui, Icon::MicOff, 13.0, pal().text_faint);
                 }
             });
         }
     }
 
     fn user_panel(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("user_panel").resizable(false).frame(panel_frame(BG_PANEL, 8)).show(ui, |ui| {
+        egui::Panel::bottom("user_panel").resizable(false).frame(panel_frame(pal().panel, 8)).show(ui, |ui| {
             if self.in_call() {
                 let room_name =
                     self.call.room.as_ref().and_then(|r| self.room(r)).map(|r| r.name.clone()).unwrap_or_default();
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         let (txt, col) = match self.call.phase {
-                            CallPhase::Joining => ("Connecting", YELLOW),
-                            CallPhase::Leaving => ("Disconnecting", YELLOW),
-                            _ => ("Voice connected", GREEN),
+                            CallPhase::Joining => ("Connecting", pal().yellow),
+                            CallPhase::Leaving => ("Disconnecting", pal().yellow),
+                            _ => ("Voice connected", pal().green),
                         };
                         ui.label(RichText::new(txt).strong().color(col));
-                        if ui.link(RichText::new(&room_name).small().color(TEXT_MUTED)).clicked() {
+                        if ui.link(RichText::new(&room_name).small().color(pal().text_muted)).clicked() {
                             self.selected = self.call.room.clone();
                         }
                         self.connection_line(ui);
@@ -737,11 +762,11 @@ impl App {
                     }
                 });
                 if !self.call.detail.is_empty() {
-                    ui.label(RichText::new(&self.call.detail).small().color(TEXT_FAINT));
+                    ui.label(RichText::new(&self.call.detail).small().color(pal().text_faint));
                 }
                 ui.add_space(4.0);
                 let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().rect_filled(r, 0.0, BG_SELECTED);
+                ui.painter().rect_filled(r, 0.0, pal().selected);
                 ui.add_space(4.0);
             }
             ui.horizontal(|ui| {
@@ -750,11 +775,11 @@ impl App {
                 let speaking = self.in_call() && *self.media.mic_level.lock() > 0.08;
                 theme::avatar(ui, &uid, &local, 30.0, speaking);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&local).strong().color(TEXT_STRONG));
+                    ui.label(RichText::new(&local).strong().color(pal().text_strong));
                     let (icon, txt, col) = match self.verified {
-                        Some(true) => (Some(Icon::Check), dev.clone(), TEXT_FAINT),
-                        Some(false) => (Some(Icon::Warn), "unverified".to_string(), YELLOW),
-                        None => (None, dev.clone(), TEXT_FAINT),
+                        Some(true) => (Some(Icon::Check), dev.clone(), pal().text_faint),
+                        Some(false) => (Some(Icon::Warn), "unverified".to_string(), pal().yellow),
+                        None => (None, dev.clone(), pal().text_faint),
                     };
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -785,8 +810,17 @@ impl App {
 
     fn main_area(&mut self, ui: &mut egui::Ui) {
         let Some(sel) = self.selected.clone() else {
-            egui::CentralPanel::default().frame(panel_frame(BG_MAIN, 0)).show(ui, |ui| {
-                ui.centered_and_justified(|ui| ui.label(RichText::new("Select a room").size(16.0).color(TEXT_FAINT)));
+            egui::CentralPanel::default().frame(panel_frame(pal().main, 0)).show(ui, |ui| {
+                let c = ui.max_rect().center();
+                let p = ui.painter();
+                theme::paint_logo(p, &self.logo.mark, crate::icons::square(c - Vec2::new(0.0, 50.0), 120.0), pal().text_faint.gamma_multiply(0.6));
+                let (title, hint) = if self.rooms.is_empty() {
+                    ("Getting your rooms…", "This takes a moment the first time.")
+                } else {
+                    ("Pick a room to start chatting", "Your spaces are on the left, rooms next to them.")
+                };
+                p.text(c + Vec2::new(0.0, 34.0), egui::Align2::CENTER_CENTER, title, egui::FontId::proportional(18.0), pal().text_muted);
+                p.text(c + Vec2::new(0.0, 60.0), egui::Align2::CENTER_CENTER, hint, egui::FontId::proportional(13.0), pal().text_faint);
             });
             return;
         };
@@ -796,12 +830,12 @@ impl App {
                 egui::Panel::right("call_chat")
                     .default_size(360.0)
                     .resizable(true)
-                    .frame(panel_frame(BG_MAIN, 0))
+                    .frame(panel_frame(pal().main, 0))
                     .show(ui, |ui| self.chat_view(ui, &sel, true));
             }
-            egui::CentralPanel::default().frame(panel_frame(BG_STAGE, 0)).show(ui, |ui| self.call_stage(ui, &sel));
+            egui::CentralPanel::default().frame(panel_frame(pal().stage, 0)).show(ui, |ui| self.call_stage(ui, &sel));
         } else {
-            egui::CentralPanel::default().frame(panel_frame(BG_MAIN, 0)).show(ui, |ui| self.chat_view(ui, &sel, false));
+            egui::CentralPanel::default().frame(panel_frame(pal().main, 0)).show(ui, |ui| self.chat_view(ui, &sel, false));
         }
     }
 
@@ -809,13 +843,13 @@ impl App {
         egui::Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let icon = if room.kind == RoomKind::Video { Icon::Speaker } else { Icon::Hash };
-                theme::icon_label(ui, icon, 16.0, TEXT_FAINT);
-                ui.label(RichText::new(&room.name).strong().size(15.0).color(TEXT_STRONG));
+                theme::icon_label(ui, icon, 16.0, pal().text_faint);
+                ui.label(RichText::new(&room.name).strong().size(15.0).color(pal().text_strong));
                 if room.encrypted {
-                    theme::icon_label(ui, Icon::Lock, 13.0, TEXT_FAINT).on_hover_text("End-to-end encrypted");
+                    theme::icon_label(ui, Icon::Lock, 13.0, pal().text_faint).on_hover_text("End-to-end encrypted");
                 }
                 if let Some(b) = &room.bridge {
-                    ui.label(RichText::new(format!("bridged · {b}")).small().color(TEXT_MUTED));
+                    ui.label(RichText::new(format!("bridged · {b}")).small().color(pal().text_muted));
                 }
                 if compact {
                     return;
@@ -823,7 +857,7 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !self.in_call() {
                         let txt = if room.in_call.is_empty() { "Start call" } else { "Join call" };
-                        if theme::icon_text_button(ui, Icon::Phone, txt, Vec2::new(0.0, 32.0), true, Some(ACCENT)).clicked() {
+                        if theme::icon_text_button(ui, Icon::Phone, txt, Vec2::new(0.0, 32.0), true, Some(pal().accent)).clicked() {
                             self.send(Cmd::JoinCall(room.id.clone()));
                         }
                     }
@@ -831,13 +865,13 @@ impl App {
                         for m in room.in_call.iter().take(6) {
                             theme::avatar(ui, &m.user_id, &m.name, 22.0, false).on_hover_text(&m.name);
                         }
-                        ui.label(RichText::new("in call").small().color(GREEN));
+                        ui.label(RichText::new("in call").small().color(pal().green));
                     }
                 });
             });
         });
         let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().rect_filled(r, 0.0, BG_RAIL);
+        ui.painter().rect_filled(r, 0.0, pal().rail);
     }
 
     // ───────────────────────────── call stage ─────────────────────────────
@@ -849,8 +883,8 @@ impl App {
             .frame(egui::Frame::new().inner_margin(Margin::symmetric(16, 10)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&room_name).strong().color(TEXT_STRONG));
-                    ui.label(RichText::new(format!("{} connected", self.call.participants.len())).color(TEXT_FAINT));
+                    ui.label(RichText::new(&room_name).strong().color(pal().text_strong));
+                    ui.label(RichText::new(format!("{} connected", self.call.participants.len())).color(pal().text_faint));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let t = if self.theater { "Exit fullscreen" } else { "Fullscreen" };
                         if theme::icon_button(ui, if self.theater { Icon::ExitFullscreen } else { Icon::Fullscreen }, t, false, false).clicked() {
@@ -891,7 +925,7 @@ impl App {
                         self.settings_open = true;
                     }
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(64.0, 44.0), Sense::click());
-                    let fill = if resp.hovered() { Color32::from_rgb(0xc8, 0x3c, 0x3c) } else { RED };
+                    let fill = if resp.hovered() { pal().red.lerp_to_gamma(Color32::BLACK, 0.12) } else { pal().red };
                     ui.painter().rect_filled(rect, CornerRadius::same(22), fill);
                     crate::icons::paint(ui.painter(), crate::icons::square(rect.center(), 22.0), Icon::Phone, Color32::WHITE);
                     if resp.on_hover_text("Disconnect").clicked() {
@@ -902,7 +936,7 @@ impl App {
 
         egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(Margin::same(8))).show(ui, |ui| {
             if self.call.phase == CallPhase::Joining {
-                ui.centered_and_justified(|ui| ui.label(RichText::new("Connecting…").size(16.0).color(TEXT_MUTED)));
+                ui.centered_and_justified(|ui| ui.label(RichText::new("Connecting…").size(16.0).color(pal().text_muted)));
                 return;
             }
             // The focused stream went away (stopped watching, or they stopped sharing).
@@ -974,7 +1008,7 @@ impl App {
         let id = ui.scope_id().with(("tile", tile.key()));
         let resp = ui.interact(rect, id, Sense::click());
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, CornerRadius::same(8), BG_SIDEBAR);
+        p.rect_filled(rect, CornerRadius::same(8), pal().sidebar);
         let label_box = |p: &egui::Painter, text: String, muted: bool| {
             let g = p.layout_no_wrap(text, egui::FontId::proportional(12.5), Color32::WHITE);
             let extra = if muted { 18.0 } else { 0.0 };
@@ -984,7 +1018,7 @@ impl App {
             p.galley(lr.min + Vec2::new(6.0, 4.0), g, Color32::WHITE);
             if muted {
                 let c = Pos2::new(lr.min.x + 6.0 + gw + 10.0, lr.center().y);
-                crate::icons::paint(p, crate::icons::square(c, 12.0), Icon::MicOff, RED);
+                crate::icons::paint(p, crate::icons::square(c, 12.0), Icon::MicOff, pal().red);
             }
         };
         match tile {
@@ -996,11 +1030,11 @@ impl App {
                 label_box(&p, t.label.clone(), false);
                 if t.is_screen {
                     let lb = Rect::from_min_size(rect.right_top() + Vec2::new(-46.0, 8.0), Vec2::new(38.0, 18.0));
-                    p.rect_filled(lb, CornerRadius::same(4), RED);
+                    p.rect_filled(lb, CornerRadius::same(4), pal().red);
                     p.text(lb.center(), egui::Align2::CENTER_CENTER, "LIVE", egui::FontId::proportional(10.5), Color32::WHITE);
                 }
                 if resp.hovered() && clickable {
-                    p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5, TEXT_MUTED), egui::StrokeKind::Inside);
+                    p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5, pal().text_muted), egui::StrokeKind::Inside);
                 }
                 let (participant, is_screen, is_local) = (t.participant.clone(), t.is_screen, t.is_local);
                 if !is_local && let Some(q) = self.media.stats.lock().quality.get(&participant).copied() {
@@ -1043,16 +1077,16 @@ impl App {
             }
             TileKind::Stopped { identity, name, screen } => {
                 let hovered = resp.hovered();
-                p.rect_filled(rect, CornerRadius::same(8), if hovered { BG_HOVER } else { BG_PANEL });
-                p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, BG_SELECTED), egui::StrokeKind::Inside);
+                p.rect_filled(rect, CornerRadius::same(8), if hovered { pal().hover } else { pal().panel });
+                p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, pal().selected), egui::StrokeKind::Inside);
                 let c = rect.center();
                 let icon = if *screen { Icon::Screen } else { Icon::Camera };
-                crate::icons::paint(&p, crate::icons::square(c - Vec2::new(0.0, 26.0), 28.0), icon, TEXT_MUTED);
+                crate::icons::paint(&p, crate::icons::square(c - Vec2::new(0.0, 26.0), 28.0), icon, pal().text_muted);
                 let what = if *screen { format!("{name} is streaming") } else { format!("{name}'s camera") };
-                p.text(c + Vec2::new(0.0, 6.0), egui::Align2::CENTER_CENTER, what, egui::FontId::proportional(13.5), TEXT_STRONG);
+                p.text(c + Vec2::new(0.0, 6.0), egui::Align2::CENTER_CENTER, what, egui::FontId::proportional(13.5), pal().text_strong);
                 let br = Rect::from_center_size(c + Vec2::new(0.0, 36.0), Vec2::new(124.0, 28.0));
-                p.rect_filled(br, CornerRadius::same(6), if hovered { ACCENT_STRONG } else { BG_SELECTED });
-                let txt_col = if hovered { Color32::BLACK } else { TEXT_STRONG };
+                p.rect_filled(br, CornerRadius::same(6), if hovered { pal().accent_strong } else { pal().selected });
+                let txt_col = if hovered { pal().on_accent } else { pal().text_strong };
                 p.text(br.center(), egui::Align2::CENTER_CENTER, if *screen { "Watch stream" } else { "Turn on video" }, egui::FontId::proportional(13.0), txt_col);
                 if resp.on_hover_text("Start receiving this video again").clicked() {
                     self.send(Cmd::SetWatching { identity: identity.clone(), screen: *screen, watching: true });
@@ -1063,7 +1097,7 @@ impl App {
                 let size = (rect.height() * 0.38).clamp(32.0, 96.0);
                 theme::paint_avatar(ui, rect.center(), &part.identity, &part.name, size, speaking);
                 if speaking {
-                    p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(2.0, GREEN), egui::StrokeKind::Inside);
+                    p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(2.0, pal().green), egui::StrokeKind::Inside);
                 }
                 label_box(&p, part.name.clone(), part.muted);
                 if let Some(q) = self.media.stats.lock().quality.get(&part.identity).copied() {
@@ -1269,7 +1303,7 @@ impl App {
                     None => {
                         ui.label(
                             RichText::new("Your desktop will ask which screen or window to share after you press Go live.")
-                                .color(TEXT_MUTED),
+                                .color(pal().text_muted),
                         );
                     }
                 }
@@ -1301,7 +1335,7 @@ impl App {
                         }
                     }
                 });
-                ui.label(RichText::new(s.codec.hint()).small().color(TEXT_FAINT));
+                ui.label(RichText::new(s.codec.hint()).small().color(pal().text_faint));
                 ui.add_space(8.0);
                 theme::section_label(ui, "Bitrate");
                 let mut mbps = s.bitrate_kbps as f32 / 1000.0;
@@ -1312,18 +1346,18 @@ impl App {
                 ui.checkbox(&mut s.cursor, "Show mouse cursor");
                 ui.checkbox(&mut s.preview, "Show a preview of my stream");
                 ui.add_space(4.0);
-                ui.label(RichText::new("Single layer (no simulcast): viewers get exactly these settings.").small().color(TEXT_FAINT));
+                ui.label(RichText::new("Single layer (no simulcast): viewers get exactly these settings.").small().color(pal().text_faint));
                 ui.add_space(14.0);
                 let ready = self.picker.as_ref().is_none_or(|p| p.selected.is_some());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let b = egui::Button::new(RichText::new("Go live").color(Color32::BLACK).strong())
-                        .fill(ACCENT_STRONG)
+                    let b = egui::Button::new(RichText::new("Go live").color(pal().on_accent).strong())
+                        .fill(pal().accent_strong)
                         .min_size(Vec2::new(110.0, 32.0));
                     if ui.add_enabled(ready, b).on_disabled_hover_text("Pick a screen or window first").clicked() {
                         go = true;
                     }
                     if let Some(sel) = self.picker.as_ref().and_then(|p| p.selected.as_ref()) {
-                        ui.label(RichText::new(&sel.title).color(TEXT_MUTED));
+                        ui.label(RichText::new(&sel.title).color(pal().text_muted));
                     }
                 });
             });
@@ -1344,79 +1378,6 @@ impl App {
         }
     }
 
-    fn general_page(&mut self, ui: &mut egui::Ui) {
-        theme::section_label(ui, "Notifications");
-        ui.checkbox(&mut self.prefs.notifications, "Desktop notifications for new messages");
-        ui.add_space(12.0);
-        theme::section_label(ui, "Files and links");
-        ui.horizontal(|ui| {
-            ui.label("Ask before uploading files over");
-            ui.add(egui::DragValue::new(&mut self.prefs.upload_limit_gb).range(0.01..=1000.0).speed(0.05).suffix(" GB"));
-        });
-        if let Some(max) = *self.shared.server_max_upload.lock() {
-            let part = max.saturating_sub(64 * 1024).clamp(1024 * 1024, 90 * 1024 * 1024);
-            ui.label(
-                RichText::new(format!(
-                    "Your server takes up to {} per upload. Bigger files are split into parts of {} that only this app can put back together.",
-                    crate::files::human_size(max),
-                    crate::files::human_size(part)
-                ))
-                .small()
-                .color(TEXT_FAINT),
-            );
-        }
-        ui.checkbox(&mut self.prefs.link_previews, "Show link previews");
-        ui.label(
-            RichText::new("Previews are fetched by your homeserver, so linked sites never see your IP address.")
-                .small()
-                .color(TEXT_FAINT),
-        );
-        if self.shared.previews_off.load(Ordering::Relaxed) {
-            ui.label(
-                RichText::new("Your server has link previews turned off (url_preview_enabled in Synapse).")
-                    .small()
-                    .color(YELLOW),
-            );
-        }
-        ui.add_space(12.0);
-        theme::section_label(ui, "Encryption");
-        match self.verified {
-            Some(true) => ui.horizontal(|ui| {
-                theme::icon_label(ui, Icon::Check, 14.0, GREEN);
-                ui.label(RichText::new("This session is verified").color(GREEN))
-            }).inner,
-            Some(false) => ui.horizontal(|ui| {
-                theme::icon_label(ui, Icon::Warn, 14.0, YELLOW);
-                ui.label(RichText::new("This session is not verified").color(YELLOW))
-            }).inner,
-            None => ui.label(""),
-        };
-        ui.label(
-            RichText::new("Enter your recovery key to verify this session and read older encrypted history.")
-                .small()
-                .color(TEXT_MUTED),
-        );
-        ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.recovery_key).password(true).desired_width(300.0).hint_text("Recovery key"));
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.button("Verify").clicked() || enter) && !self.recovery_key.is_empty() {
-                let key = std::mem::take(&mut self.recovery_key);
-                self.send(Cmd::Recover { key });
-            }
-        });
-        ui.add_space(12.0);
-        theme::section_label(ui, "Account");
-        if let Some((u, d)) = &self.me {
-            ui.label(RichText::new(format!("{u} · device {d}")).color(TEXT_MUTED));
-        }
-        ui.label(RichText::new(&self.status).small().color(TEXT_FAINT));
-        ui.add_space(6.0);
-        if theme::pill(ui, "Log out", RED).clicked() {
-            self.send(Cmd::Logout);
-            self.settings_open = false;
-        }
-    }
-
     fn error_toasts(&mut self, ctx: &egui::Context) {
         if self.errors.is_empty() {
             return;
@@ -1425,14 +1386,14 @@ impl App {
             let mut dismiss = None;
             for (i, e) in self.errors.iter().enumerate() {
                 egui::Frame::new()
-                    .fill(BG_SIDEBAR)
-                    .stroke(Stroke::new(1.0, RED))
+                    .fill(pal().sidebar)
+                    .stroke(Stroke::new(1.0, pal().red))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.set_max_width(380.0);
                         ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(RichText::new(e).color(TEXT_STRONG)).wrap());
+                            ui.add(egui::Label::new(RichText::new(e).color(pal().text_strong)).wrap());
                             if theme::icon_button_sized(ui, Icon::Close, "Dismiss", false, false, 20.0).clicked() {
                                 dismiss = Some(i);
                             }
@@ -1467,9 +1428,9 @@ impl TileKind {
 
 fn stage_button(ui: &mut egui::Ui, icon: Icon, tip: &str, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(44.0, 44.0), Sense::click());
-    let fill = if active { ACCENT_STRONG } else if resp.hovered() { BG_SELECTED } else { BG_SIDEBAR };
+    let fill = if active { pal().accent_strong } else if resp.hovered() { pal().selected } else { pal().sidebar };
     ui.painter().circle_filled(rect.center(), 22.0, fill);
-    let fg = if active { Color32::BLACK } else { TEXT_STRONG };
+    let fg = if active { Color32::BLACK } else { pal().text_strong };
     crate::icons::paint(ui.painter(), crate::icons::square(rect.center(), 20.0), icon, fg);
     ui.add_space(8.0);
     resp.on_hover_text(tip)
@@ -1480,15 +1441,16 @@ fn recent(ts_ms: u64) -> bool {
     crate::rtc::now_ms().saturating_sub(ts_ms) < 120_000
 }
 
-fn desktop_notify(room: &str, msg: &Msg) {
-    let summary = if room.is_empty() || room == msg.sender_name {
-        msg.sender_name.clone()
+fn desktop_notify(room: &str, msg: &Msg, preview: bool) {
+    let (summary, body) = if !preview {
+        ("New message".to_owned(), String::new())
+    } else if room.is_empty() || room == msg.sender_name {
+        (msg.sender_name.clone(), msg.body.chars().take(200).collect())
     } else {
-        format!("{} in {}", msg.sender_name, room)
+        (format!("{} in {}", msg.sender_name, room), msg.body.chars().take(200).collect())
     };
-    let body: String = msg.body.chars().take(200).collect();
     std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new().appname("matrix-client").summary(&summary).body(&body).show();
+        let _ = notify_rust::Notification::new().appname(theme::APP_NAME).summary(&summary).body(&body).show();
     });
 }
 
@@ -1510,8 +1472,8 @@ impl eframe::App for App {
             return;
         }
         if self.me.is_none() {
-            egui::CentralPanel::default().frame(panel_frame(BG_RAIL, 0)).show(ui, |ui| {
-                ui.centered_and_justified(|ui| ui.label(RichText::new(&self.status).size(15.0).color(TEXT_MUTED)));
+            egui::CentralPanel::default().frame(panel_frame(pal().rail, 0)).show(ui, |ui| {
+                ui.centered_and_justified(|ui| ui.label(RichText::new(&self.status).size(15.0).color(pal().text_muted)));
             });
             return;
         }
@@ -1610,7 +1572,7 @@ fn source_picker_ui(ui: &mut egui::Ui, picker: &mut Picker) -> bool {
                 } else {
                     "No screens found."
                 };
-                ui.label(RichText::new(msg).color(TEXT_MUTED));
+                ui.label(RichText::new(msg).color(pal().text_muted));
             });
             ui.add_space(30.0);
             return;
@@ -1622,7 +1584,7 @@ fn source_picker_ui(ui: &mut egui::Ui, picker: &mut Picker) -> bool {
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, thumb_h + title_h), Sense::click());
                     let selected = picker.selected.as_ref() == Some(choice);
                     let p = ui.painter();
-                    p.rect_filled(rect, CornerRadius::same(6), if resp.hovered() { BG_HOVER } else { BG_INPUT });
+                    p.rect_filled(rect, CornerRadius::same(6), if resp.hovered() { pal().hover } else { pal().input });
                     let thumb_area = Rect::from_min_size(rect.min, Vec2::new(card_w, thumb_h)).shrink(4.0);
                     match picker.textures.get(&(choice.kind, choice.id)) {
                         Some(tex) => {
@@ -1632,9 +1594,9 @@ fn source_picker_ui(ui: &mut egui::Ui, picker: &mut Picker) -> bool {
                             p.image(tex.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                         }
                         None => {
-                            p.rect_filled(thumb_area, CornerRadius::same(4), BG_PANEL);
+                            p.rect_filled(thumb_area, CornerRadius::same(4), pal().panel);
                             let icon = if choice.kind == SourceKind::Screen { Icon::Screen } else { Icon::Chat };
-                            crate::icons::paint(p, crate::icons::square(thumb_area.center(), 28.0), icon, TEXT_FAINT);
+                            crate::icons::paint(p, crate::icons::square(thumb_area.center(), 28.0), icon, pal().text_faint);
                         }
                     }
                     let title: String = if choice.title.chars().count() > 26 {
@@ -1647,10 +1609,10 @@ fn source_picker_ui(ui: &mut egui::Ui, picker: &mut Picker) -> bool {
                         egui::Align2::LEFT_CENTER,
                         title,
                         egui::FontId::proportional(12.5),
-                        if selected { TEXT_STRONG } else { TEXT_MUTED },
+                        if selected { pal().text_strong } else { pal().text_muted },
                     );
                     if selected {
-                        p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(2.0, ACCENT_STRONG), egui::StrokeKind::Inside);
+                        p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(2.0, pal().accent_strong), egui::StrokeKind::Inside);
                     }
                     if resp.on_hover_text(&choice.title).clicked() {
                         picker.selected = Some(choice.clone());

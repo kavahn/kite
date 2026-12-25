@@ -19,7 +19,8 @@ pub enum Cmd {
     /// Add the reaction if we haven't sent it, remove it if we have.
     React { room: OwnedRoomId, event_id: String, key: String },
     Typing { room: OwnedRoomId, typing: bool },
-    MarkRead(OwnedRoomId),
+    /// `public` = a normal read receipt; otherwise a private one only our own devices see.
+    MarkRead { room: OwnedRoomId, public: bool },
     /// Upload a file from disk and post it (the size gate has already been passed in the UI).
     Upload { room: OwnedRoomId, path: std::path::PathBuf, reply_to: Option<String> },
     /// Save an attachment into the Downloads folder (`open` = open it afterwards).
@@ -44,6 +45,11 @@ pub enum Cmd {
     SetWatching { identity: String, screen: bool, watching: bool },
     /// Simulcast layer for one remote video track.
     SetVideoQuality { sid: String, quality: crate::media::ReceiveQuality },
+    /// Look up which bridge bots exist on our server; answered with `Ev::Bridges`.
+    CheckBridges,
+    /// Send a command to a bridge bot in our private chat with it (created if needed), then
+    /// switch to that chat.
+    BridgeCommand { bot: String, text: String },
 }
 
 /// Backend → UI.
@@ -62,6 +68,9 @@ pub enum Ev {
     Call(CallUi),
     /// Files chosen in the system picker, to be checked against the upload limit.
     Picked { room: OwnedRoomId, paths: Vec<std::path::PathBuf> },
+    Bridges(Vec<crate::bridges::Status>),
+    /// Show this room (e.g. the chat with a bridge bot we just messaged).
+    Select(OwnedRoomId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
