@@ -3,6 +3,7 @@
 mod audio;
 mod backend;
 mod call;
+mod camera;
 mod dsp;
 mod files;
 mod hotkeys;

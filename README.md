@@ -51,6 +51,7 @@ encoder. **Not tested on Windows yet.**
 | 5 | Mic chain: input gain → echo cancel / noise suppression (WebRTC or RNNoise) / auto gain / low cut → noise gate → parametric EQ → compressor → limiter | ⚠️ DSP unit-tested; not yet heard in a call |
 | 5 | Push to talk, toggle mute/deafen keybinds, system-wide (portal on Linux, global hotkeys on Windows/macOS) | ⚠️ same |
 | 5 | Join/leave/mute/stream sounds | ⚠️ same |
+| 5 | Your camera (V4L2 / Media Foundation / AVFoundation), simulcast, mirrored preview, device/resolution/fps choice | ⚠️ builds; **no webcam on the dev machine, not tested** |
 | 5 | Ping and connection bars, per-stream stats (resolution, fps, codec, bitrate, loss), camera quality, pop-out windows | ⚠️ same |
 | 4 | Rich timeline: markdown, replies, edits (↑ edits your last message), deletes, reactions with colour emoji, typing indicators, read receipts, day dividers | ⚠️ builds, renders in an offscreen test; **not yet tested on a live server** |
 | 4 | Inline images (click for full size), video/audio/file cards with Save and Open, stickers | ⚠️ same |
@@ -138,7 +139,11 @@ Settings → **Keybinds**: push to talk, toggle mute, toggle deafen. They work i
 "Work in other apps" system-wide: on Linux through the desktop's GlobalShortcuts portal (KDE asks
 once, the first time you join a call), on Windows and macOS through global hotkeys.
 
-Settings → **Video**: stream stats on each tile, ping in the voice panel, default camera quality.
+Turn your **camera** on with the camera button in the voice panel or the call controls. It's sent
+in three layers so people on slow connections get a smaller one. Settings → **Video** picks the
+camera, resolution (480p/720p/1080p), frame rate and whether your own preview is mirrored.
+
+Settings → **Video** also has: stream stats on each tile, ping in the voice panel, default camera quality.
 Right-click a stream for its quality (cameras sent in several layers) or **Pop out** into its own
 window (double-click it for fullscreen).
 
@@ -207,6 +212,7 @@ here like any other room, labelled with the network name.
 | `src/audio.rs` | cpal mic and speakers, device choice, WebRTC APM, RNNoise, per-stream mixer, mic test |
 | `src/dsp.rs` | voice settings and presets, gate, biquad EQ, compressor, limiter, spectrum |
 | `src/hotkeys.rs` | keybinds; system-wide via the portal (Linux) or global-hotkey (Windows/macOS) |
+| `src/camera.rs` | webcam capture (nokhwa), I420 conversion, publishing with simulcast |
 | `src/settings.rs` | settings window, EQ and compressor graphs, call stats overlays, pop-out windows |
 | `src/screen.rs` | screen capture (portal/PipeWire), stream settings, publishing |
 | `src/media.rs` | video frames and volumes shared between the call and the UI |

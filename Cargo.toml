@@ -50,6 +50,19 @@ matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 global-hotkey = "0.11"
 
+# Webcams: Media Foundation on Windows, AVFoundation on macOS, V4L2 on Linux.
+[target.'cfg(windows)'.dependencies.nokhwa]
+version = "0.10"
+features = ["input-msmf"]
+
+[target.'cfg(target_os = "macos")'.dependencies.nokhwa]
+version = "0.10"
+features = ["input-avfoundation"]
+
+[target.'cfg(target_os = "linux")'.dependencies.nokhwa]
+version = "0.10"
+features = ["input-v4l"]
+
 [profile.release]
 strip = true
 

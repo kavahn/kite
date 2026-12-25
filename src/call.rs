@@ -107,6 +107,7 @@ struct Active {
     mic_publication: Option<TrackSid>,
     muted: bool,
     screen: Option<ScreenShare>,
+    camera: Option<crate::camera::CameraShare>,
     own_key: OwnKey,
     memberships: Vec<Membership>,
     /// LiveKit identity → display name.
@@ -129,6 +130,7 @@ pub struct CallManager {
     ui: Arc<parking_lot::Mutex<CallUi>>,
     /// A screen share is being set up (picker open / waiting for the first frame).
     share_starting: Arc<std::sync::atomic::AtomicBool>,
+    camera_starting: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Minimal client for the endpoints matrix-sdk doesn't wrap.
@@ -238,6 +240,7 @@ impl CallManager {
             keys: Default::default(),
             ui: Default::default(),
             share_starting: Default::default(),
+            camera_starting: Default::default(),
         }
     }
 
@@ -367,7 +370,7 @@ impl CallManager {
             muted: a.muted,
             sharing: a.screen.is_some(),
             has_screen_audio: false,
-            has_camera: false,
+            has_camera: a.camera.is_some(),
             screen_stopped: false,
             camera_stopped: false,
             is_local: true,
@@ -397,11 +400,12 @@ impl CallManager {
             });
         }
         let detail = a.screen.as_ref().map(|s| format!("Streaming {}", s.description)).unwrap_or_default();
-        let (muted, sharing) = (a.muted, a.screen.is_some());
+        let (muted, sharing, camera) = (a.muted, a.screen.is_some(), a.camera.is_some());
         self.push_ui(|ui| {
             ui.participants = list;
             ui.muted = muted;
             ui.sharing = sharing;
+            ui.camera = camera;
             ui.detail = detail;
         });
     }
@@ -579,6 +583,7 @@ impl CallManager {
             mic_publication: Some(mic_pub.sid()),
             muted: false,
             screen: None,
+            camera: None,
             own_key,
             memberships: rtc::memberships(&mroom).await,
             names: HashMap::new(),
@@ -901,6 +906,9 @@ impl CallManager {
         if let Some(s) = a.screen {
             s.stop(&a.lk, &self.media).await;
         }
+        if let Some(c) = a.camera {
+            c.stop(&a.lk, &self.media).await;
+        }
         let _ = a.lk.close().await;
         drop(a.audio);
 
@@ -999,6 +1007,47 @@ impl CallManager {
             Err(e) => {
                 self.push_ui(|ui| ui.detail.clear());
                 self.ev.error(format!("Screen share failed: {e:#}"));
+            }
+        }
+    }
+
+    /// Turn the camera on (restarting it with new settings if it's already on) or off.
+    pub async fn set_camera(&self, on: bool, settings: crate::camera::CameraSettings) {
+        if on && self.camera_starting.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let (lk, identity) = {
+            let mut g = self.active.lock().await;
+            let Some(a) = g.as_mut() else {
+                self.camera_starting.store(false, std::sync::atomic::Ordering::SeqCst);
+                return;
+            };
+            if let Some(c) = a.camera.take() {
+                c.stop(&a.lk, &self.media).await;
+            }
+            if !on {
+                self.publish_participants(a);
+                return;
+            }
+            (a.lk.clone(), a.own_identity.clone())
+        };
+        let result = crate::camera::start(&lk, settings, self.media.clone(), identity).await;
+        self.camera_starting.store(false, std::sync::atomic::Ordering::SeqCst);
+        match result {
+            Ok(cam) => {
+                let mut g = self.active.lock().await;
+                match g.as_mut() {
+                    Some(a) => {
+                        a.camera = Some(cam);
+                        self.publish_participants(a);
+                    }
+                    None => cam.stop(&lk, &self.media).await,
+                }
+            }
+            Err(e) => {
+                warn!("camera: {e:#}");
+                self.push_ui(|ui| ui.detail.clear());
+                self.ev.error(format!("Camera failed: {e:#}"));
             }
         }
     }

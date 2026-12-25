@@ -33,6 +33,8 @@ pub(super) struct SettingsState {
     pub recording: Option<Action>,
     spectrum: Vec<f32>,
     test_error: Option<String>,
+    cameras: Option<Vec<crate::camera::CameraInfo>>,
+    camera_asked: bool,
 }
 
 const EQ_DB: f32 = 18.0;
@@ -477,6 +479,14 @@ impl App {
         let muted = !self.call.muted;
         self.send(Cmd::SetMuted(muted));
         self.media.play_sound(if muted { Sound::Mute } else { Sound::Unmute });
+    }
+
+    pub(super) fn toggle_camera(&mut self) {
+        if !self.settings.camera_asked {
+            self.settings.camera_asked = true;
+            crate::camera::request_permission();
+        }
+        self.send(Cmd::SetCamera { on: !self.call.camera, settings: self.prefs.camera.clone() });
     }
 
     pub(super) fn toggle_deafen(&mut self) {
@@ -1102,6 +1112,62 @@ impl App {
                     .color(TEXT_FAINT),
             );
         });
+        if self.settings.cameras.is_none() {
+            self.settings.cameras = Some(crate::camera::list());
+        }
+        let cams = self.settings.cameras.clone().unwrap_or_default();
+        let before = self.prefs.camera.clone();
+        card(ui, "Camera", None, |ui| {
+            let c = &mut self.prefs.camera;
+            let name = match &c.device {
+                None => cams.first().map(|d| d.name.clone()).unwrap_or_else(|| "No camera found".into()),
+                Some(id) => cams.iter().find(|d| &d.id == id).map(|d| d.name.clone()).unwrap_or_else(|| "Not connected".into()),
+            };
+            egui::Grid::new("cam").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
+                ui.label(RichText::new("Device").color(TEXT_MUTED));
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("cam-dev").width(320.0).selected_text(name).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut c.device, None, "First camera");
+                        for d in &cams {
+                            ui.selectable_value(&mut c.device, Some(d.id.clone()), &d.name);
+                        }
+                    });
+                    if ui.small_button("Refresh").clicked() {
+                        self.settings.cameras = Some(crate::camera::list());
+                    }
+                });
+                ui.end_row();
+                ui.label(RichText::new("Resolution").color(TEXT_MUTED));
+                ui.horizontal(|ui| {
+                    for r in crate::camera::CamResolution::ALL {
+                        if theme::chip(ui, c.resolution == r, r.label()).clicked() {
+                            c.resolution = r;
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label(RichText::new("Frame rate").color(TEXT_MUTED));
+                ui.horizontal(|ui| {
+                    for f in [15, 30, 60] {
+                        if theme::chip(ui, c.fps == f, &format!("{f} fps")).clicked() {
+                            c.fps = f;
+                        }
+                    }
+                });
+                ui.end_row();
+            });
+            ui.add_space(4.0);
+            switch_row(ui, &mut c.mirror, "Mirror my preview", "Only your own view is flipped; others see you the right way round.");
+            ui.label(
+                RichText::new("Sent in three layers (simulcast) so people on slow connections get a smaller one. Changing these restarts your camera.")
+                    .small()
+                    .color(TEXT_FAINT),
+            );
+        });
+        if self.prefs.camera != before && self.call.camera {
+            // Turning it "on" again restarts it with the new settings.
+            self.send(Cmd::SetCamera { on: true, settings: self.prefs.camera.clone() });
+        }
         let s = self.prefs.share.clone();
         card(ui, "Going live", None, |ui| {
             ui.label(

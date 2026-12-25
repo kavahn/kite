@@ -236,6 +236,9 @@ pub async fn run(
             Cmd::StopScreenShare => {
                 tokio::spawn(async move { calls.stop_screen_share().await });
             }
+            Cmd::SetCamera { on, settings } => {
+                tokio::spawn(async move { calls.set_camera(on, settings).await });
+            }
             Cmd::SetWatching { identity, screen, watching } => {
                 tokio::spawn(async move { calls.set_watching(identity, screen, watching).await });
             }

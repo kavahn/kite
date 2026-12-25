@@ -83,6 +83,7 @@ struct Prefs {
     voice: crate::dsp::VoiceSettings,
     keybinds: crate::hotkeys::Keybinds,
     video: settings::VideoPrefs,
+    camera: crate::camera::CameraSettings,
 }
 
 impl Default for Prefs {
@@ -97,6 +98,7 @@ impl Default for Prefs {
             voice: Default::default(),
             keybinds: Default::default(),
             video: Default::default(),
+            camera: Default::default(),
         }
     }
 }
@@ -705,6 +707,12 @@ impl App {
                     });
                 });
                 ui.horizontal(|ui| {
+                    let cam = self.call.camera;
+                    if theme::icon_button_sized(ui, Icon::Camera, if cam { "Turn off camera" } else { "Turn on camera" }, cam, false, 28.0).clicked()
+                        && self.call.phase == CallPhase::Connected
+                    {
+                        self.toggle_camera();
+                    }
                     let w = (ui.available_width() - 8.0) / 2.0;
                     let (share_icon, share_txt) =
                         if self.call.sharing { (Icon::Stop, "Stop stream") } else { (Icon::Screen, "Share screen") };
@@ -860,7 +868,7 @@ impl App {
             .frame(egui::Frame::new().inner_margin(Margin::symmetric(16, 12)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let total = 4.0 * 52.0 + 64.0;
+                    let total = 5.0 * 52.0 + 64.0;
                     ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
                     let muted = self.call.muted;
                     if stage_button(ui, if muted { Icon::MicOff } else { Icon::Mic }, if muted { "Unmute" } else { "Mute" }, muted).clicked() {
@@ -869,6 +877,10 @@ impl App {
                     let deaf = self.media.deafened.load(Ordering::Relaxed);
                     if stage_button(ui, if deaf { Icon::HeadphonesOff } else { Icon::Headphones }, if deaf { "Undeafen" } else { "Deafen" }, deaf).clicked() {
                         self.toggle_deafen();
+                    }
+                    let cam = self.call.camera;
+                    if stage_button(ui, Icon::Camera, if cam { "Turn off camera" } else { "Turn on camera" }, cam).clicked() {
+                        self.toggle_camera();
                     }
                     let sharing = self.call.sharing;
                     let share = stage_button(ui, Icon::Screen, if sharing { "Stop streaming" } else { "Share your screen" }, sharing);

@@ -38,6 +38,7 @@ pub enum Cmd {
     /// `None` source = let the OS dialog pick (Wayland portal).
     StartScreenShare(crate::screen::ShareSettings, Option<crate::screen::SourceChoice>),
     StopScreenShare,
+    SetCamera { on: bool, settings: crate::camera::CameraSettings },
     /// Stop or resume receiving someone's video. `screen` = their screen share (and its audio),
     /// otherwise their camera. Stopped streams are unsubscribed, so they cost no bandwidth.
     SetWatching { identity: String, screen: bool, watching: bool },
@@ -199,6 +200,8 @@ pub struct CallUi {
     pub phase: CallPhase,
     pub muted: bool,
     pub sharing: bool,
+    /// Our camera is on.
+    pub camera: bool,
     pub detail: String,
     pub participants: Vec<CallParticipant>,
 }
