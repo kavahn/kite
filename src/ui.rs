@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
+    icons::Icon,
     media::{Media, gain_key},
     screen::{Codec, Resolution, ShareSettings},
     theme::{self, *},
@@ -387,7 +388,7 @@ impl App {
                     ui.add_space(12.0);
                     ui.vertical_centered(|ui| {
                         let home_sel = self.space_filter.is_none();
-                        if self.rail_icon(ui, "⌂", "Home (rooms outside spaces)", home_sel, false, false).clicked() {
+                        if self.rail_icon(ui, "", "Home (rooms outside spaces)", home_sel, false, false).clicked() {
                             self.space_filter = None;
                         }
                         ui.add_space(4.0);
@@ -422,7 +423,12 @@ impl App {
         let p = ui.painter();
         p.rect_filled(icon, CornerRadius::same(radius), fill);
         let font = egui::FontId::proportional(if label.chars().count() > 2 { 13.0 } else { 16.0 });
-        p.text(icon.center(), egui::Align2::CENTER_CENTER, label, font, if selected { TEXT_STRONG } else { TEXT_MUTED });
+        let fg = if selected { TEXT_STRONG } else { TEXT_MUTED };
+        if label.is_empty() {
+            crate::icons::paint(p, crate::icons::square(icon.center(), 20.0), Icon::Home, fg);
+        } else {
+            p.text(icon.center(), egui::Align2::CENTER_CENTER, label, font, fg);
+        }
         let pill_h = if selected { 32.0 } else if hovered { 16.0 } else if unread { 6.0 } else { 0.0 };
         if pill_h > 0.0 {
             let pr = Rect::from_min_size(Pos2::new(rect.left(), rect.center().y - pill_h / 2.0), Vec2::new(3.0, pill_h));
@@ -508,9 +514,9 @@ impl App {
             p.rect_filled(row, CornerRadius::same(4), BG_HOVER);
         }
         let voice = r.kind == RoomKind::Video || !r.in_call.is_empty();
-        let icon = if voice { "🔊" } else { "#" };
+        let icon = if voice { Icon::Speaker } else { Icon::Hash };
         let color = if sel || r.unread > 0 { TEXT_STRONG } else { TEXT_MUTED };
-        p.text(row.left_center() + Vec2::new(10.0, 0.0), egui::Align2::LEFT_CENTER, icon, egui::FontId::proportional(14.0), TEXT_FAINT);
+        crate::icons::paint(p, crate::icons::square(row.left_center() + Vec2::new(16.0, 0.0), 13.0), icon, TEXT_FAINT);
         let mut x_right = row.right() - 8.0;
         if r.unread > 0 && !sel {
             let txt = if r.unread > 99 { "99+".to_string() } else { r.unread.to_string() };
@@ -567,7 +573,7 @@ impl App {
                     theme::live_badge(ui);
                 }
                 if muted {
-                    ui.label(RichText::new("🔇").small().color(TEXT_FAINT));
+                    theme::icon_label(ui, Icon::MicOff, 13.0, TEXT_FAINT);
                 }
             });
         }
@@ -591,17 +597,22 @@ impl App {
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::icon_button(ui, "📞", "Disconnect", false, true).clicked() {
+                        if theme::icon_button(ui, Icon::Phone, "Disconnect", false, true).clicked() {
                             self.send(Cmd::LeaveCall);
                         }
                     });
                 });
                 ui.horizontal(|ui| {
                     let w = (ui.available_width() - 8.0) / 2.0;
-                    let share_txt = if self.call.sharing { "⏹ Stop stream" } else { "🖥 Share screen" };
-                    let share = ui.add_enabled(
+                    let (share_icon, share_txt) =
+                        if self.call.sharing { (Icon::Stop, "Stop stream") } else { (Icon::Screen, "Share screen") };
+                    let share = theme::icon_text_button(
+                        ui,
+                        share_icon,
+                        share_txt,
+                        Vec2::new(w, 28.0),
                         self.call.phase == CallPhase::Connected,
-                        egui::Button::new(share_txt).min_size(Vec2::new(w, 28.0)),
+                        None,
                     );
                     if share.clicked() {
                         if self.call.sharing {
@@ -610,7 +621,7 @@ impl App {
                             self.go_live_open = true;
                         }
                     }
-                    if ui.add(egui::Button::new("💬 Chat").min_size(Vec2::new(w, 28.0))).clicked() {
+                    if theme::icon_text_button(ui, Icon::Chat, "Chat", Vec2::new(w, 28.0), true, None).clicked() {
                         self.selected = self.call.room.clone();
                         self.call_chat = !self.call_chat;
                     }
@@ -630,26 +641,32 @@ impl App {
                 theme::avatar(ui, &uid, &local, 30.0, speaking);
                 ui.vertical(|ui| {
                     ui.label(RichText::new(&local).strong().color(TEXT_STRONG));
-                    let (txt, col) = match self.verified {
-                        Some(true) => (format!("✔ {dev}"), TEXT_FAINT),
-                        Some(false) => ("⚠ unverified".to_string(), YELLOW),
-                        None => (dev.clone(), TEXT_FAINT),
+                    let (icon, txt, col) = match self.verified {
+                        Some(true) => (Some(Icon::Check), dev.clone(), TEXT_FAINT),
+                        Some(false) => (Some(Icon::Warn), "unverified".to_string(), YELLOW),
+                        None => (None, dev.clone(), TEXT_FAINT),
                     };
-                    ui.label(RichText::new(txt).small().color(col));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if let Some(i) = icon {
+                            theme::icon_label(ui, i, 11.0, col);
+                        }
+                        ui.label(RichText::new(txt).small().color(col));
+                    });
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::icon_button(ui, "⚙", "Settings", false, false).clicked() {
+                    if theme::icon_button(ui, Icon::Gear, "Settings", false, false).clicked() {
                         self.settings_open = true;
                     }
                     let deaf = self.media.deafened.load(Ordering::Relaxed);
-                    if theme::icon_button(ui, if deaf { "🔈" } else { "🎧" }, if deaf { "Undeafen" } else { "Deafen" }, deaf, false).clicked() {
+                    if theme::icon_button(ui, if deaf { Icon::HeadphonesOff } else { Icon::Headphones }, if deaf { "Undeafen" } else { "Deafen" }, deaf, false).clicked() {
                         self.media.deafened.store(!deaf, Ordering::Relaxed);
                         if self.in_call() && !self.call.muted && !deaf {
                             self.send(Cmd::SetMuted(true));
                         }
                     }
                     let muted = self.call.muted;
-                    if theme::icon_button(ui, if muted { "🔇" } else { "🎤" }, if muted { "Unmute" } else { "Mute" }, muted, false).clicked()
+                    if theme::icon_button(ui, if muted { Icon::MicOff } else { Icon::Mic }, if muted { "Unmute" } else { "Mute" }, muted, false).clicked()
                         && self.in_call()
                     {
                         self.send(Cmd::SetMuted(!muted));
@@ -686,11 +703,11 @@ impl App {
     fn room_header(&mut self, ui: &mut egui::Ui, room: &RoomEntry, compact: bool) {
         egui::Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let icon = if room.kind == RoomKind::Video { "🔊" } else { "#" };
-                ui.label(RichText::new(icon).size(16.0).color(TEXT_FAINT));
+                let icon = if room.kind == RoomKind::Video { Icon::Speaker } else { Icon::Hash };
+                theme::icon_label(ui, icon, 16.0, TEXT_FAINT);
                 ui.label(RichText::new(&room.name).strong().size(15.0).color(TEXT_STRONG));
                 if room.encrypted {
-                    ui.label(RichText::new("🔒").color(TEXT_FAINT)).on_hover_text("End-to-end encrypted");
+                    theme::icon_label(ui, Icon::Lock, 13.0, TEXT_FAINT).on_hover_text("End-to-end encrypted");
                 }
                 if let Some(b) = &room.bridge {
                     ui.label(RichText::new(format!("bridged · {b}")).small().color(TEXT_MUTED));
@@ -700,8 +717,8 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !self.in_call() {
-                        let txt = if room.in_call.is_empty() { "📞 Start call" } else { "📞 Join call" };
-                        if theme::pill(ui, txt, ACCENT).clicked() {
+                        let txt = if room.in_call.is_empty() { "Start call" } else { "Join call" };
+                        if theme::icon_text_button(ui, Icon::Phone, txt, Vec2::new(0.0, 32.0), true, Some(ACCENT)).clicked() {
                             self.send(Cmd::JoinCall(room.id.clone()));
                         }
                     }
@@ -820,11 +837,11 @@ impl App {
                     ui.label(RichText::new(format!("{} connected", self.call.participants.len())).color(TEXT_FAINT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let t = if self.theater { "Exit fullscreen" } else { "Fullscreen" };
-                        if theme::icon_button(ui, if self.theater { "🗗" } else { "⛶" }, t, false, false).clicked() {
+                        if theme::icon_button(ui, if self.theater { Icon::ExitFullscreen } else { Icon::Fullscreen }, t, false, false).clicked() {
                             self.theater = !self.theater;
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.theater));
                         }
-                        if theme::icon_button(ui, "💬", "Chat", self.call_chat, false).clicked() {
+                        if theme::icon_button(ui, Icon::Chat, "Chat", self.call_chat, false).clicked() {
                             self.call_chat = !self.call_chat;
                         }
                     });
@@ -838,25 +855,25 @@ impl App {
                     let total = 4.0 * 52.0 + 64.0;
                     ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
                     let muted = self.call.muted;
-                    if stage_button(ui, if muted { "🔇" } else { "🎤" }, if muted { "Unmute" } else { "Mute" }, muted).clicked() {
+                    if stage_button(ui, if muted { Icon::MicOff } else { Icon::Mic }, if muted { "Unmute" } else { "Mute" }, muted).clicked() {
                         self.send(Cmd::SetMuted(!muted));
                     }
                     let deaf = self.media.deafened.load(Ordering::Relaxed);
-                    if stage_button(ui, if deaf { "🔈" } else { "🎧" }, if deaf { "Undeafen" } else { "Deafen" }, deaf).clicked() {
+                    if stage_button(ui, if deaf { Icon::HeadphonesOff } else { Icon::Headphones }, if deaf { "Undeafen" } else { "Deafen" }, deaf).clicked() {
                         self.media.deafened.store(!deaf, Ordering::Relaxed);
                     }
                     let sharing = self.call.sharing;
-                    let share = stage_button(ui, "🖥", if sharing { "Stop streaming" } else { "Share your screen" }, sharing);
+                    let share = stage_button(ui, Icon::Screen, if sharing { "Stop streaming" } else { "Share your screen" }, sharing);
                     if share.clicked() && self.call.phase == CallPhase::Connected {
                         if sharing { self.send(Cmd::StopScreenShare) } else { self.go_live_open = true }
                     }
-                    if stage_button(ui, "⚙", "Settings", false).clicked() {
+                    if stage_button(ui, Icon::Gear, "Settings", false).clicked() {
                         self.settings_open = true;
                     }
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(64.0, 44.0), Sense::click());
                     let fill = if resp.hovered() { Color32::from_rgb(0xc8, 0x3c, 0x3c) } else { RED };
                     ui.painter().rect_filled(rect, CornerRadius::same(22), fill);
-                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "📞", egui::FontId::proportional(19.0), Color32::WHITE);
+                    crate::icons::paint(ui.painter(), crate::icons::square(rect.center(), 22.0), Icon::Phone, Color32::WHITE);
                     if resp.on_hover_text("Disconnect").clicked() {
                         self.send(Cmd::LeaveCall);
                     }
@@ -926,11 +943,17 @@ impl App {
         let resp = ui.interact(rect, id, Sense::click());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, CornerRadius::same(8), BG_SIDEBAR);
-        let label_box = |p: &egui::Painter, text: String| {
+        let label_box = |p: &egui::Painter, text: String, muted: bool| {
             let g = p.layout_no_wrap(text, egui::FontId::proportional(12.5), Color32::WHITE);
-            let lr = Rect::from_min_size(rect.left_bottom() + Vec2::new(8.0, -28.0), g.size() + Vec2::new(12.0, 8.0));
+            let extra = if muted { 18.0 } else { 0.0 };
+            let lr = Rect::from_min_size(rect.left_bottom() + Vec2::new(8.0, -28.0), g.size() + Vec2::new(12.0 + extra, 8.0));
             p.rect_filled(lr, CornerRadius::same(4), Color32::from_black_alpha(170));
+            let gw = g.size().x;
             p.galley(lr.min + Vec2::new(6.0, 4.0), g, Color32::WHITE);
+            if muted {
+                let c = Pos2::new(lr.min.x + 6.0 + gw + 10.0, lr.center().y);
+                crate::icons::paint(p, crate::icons::square(c, 12.0), Icon::MicOff, RED);
+            }
         };
         match tile {
             TileKind::Video(key) => {
@@ -938,7 +961,7 @@ impl App {
                 let img = theme::fit_rect(rect, t.size[0] as f32, t.size[1] as f32);
                 p.rect_filled(rect, CornerRadius::same(8), Color32::BLACK);
                 p.image(t.handle.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                label_box(&p, t.label.clone());
+                label_box(&p, t.label.clone(), false);
                 if t.is_screen {
                     let lb = Rect::from_min_size(rect.right_top() + Vec2::new(-46.0, 8.0), Vec2::new(38.0, 18.0));
                     p.rect_filled(lb, CornerRadius::same(4), RED);
@@ -963,7 +986,7 @@ impl App {
                 if speaking {
                     p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(2.0, GREEN), egui::StrokeKind::Inside);
                 }
-                label_box(&p, format!("{}{}", part.name, if part.muted { "  🔇" } else { "" }));
+                label_box(&p, part.name.clone(), part.muted);
                 if !part.is_local {
                     let (ident, has_sa) = (part.identity.clone(), part.has_screen_audio);
                     resp.context_menu(|ui| {
@@ -1059,16 +1082,16 @@ impl App {
                     .inner_margin(Margin::symmetric(14, 6))
                     .show(ui, |ui| {
                         ui.horizontal_centered(|ui| {
-                            if ui.button("⬅ Grid").on_hover_text("Back to everyone (Esc)").clicked() {
+                            if theme::icon_text_button(ui, Icon::Back, "Grid", Vec2::new(0.0, 26.0), true, None).on_hover_text("Back to everyone (Esc)").clicked() {
                                 self.focused_tile = None;
                             }
                             ui.separator();
-                            if ui.button("−").on_hover_text("Zoom out").clicked() {
+                            if theme::icon_button_sized(ui, Icon::Minus, "Zoom out", false, false, 26.0).clicked() {
                                 self.viewer.zoom /= 1.25;
                                 self.viewer.clamp();
                             }
                             ui.label(RichText::new(format!("{:.0}%", self.viewer.zoom * 100.0)).color(Color32::WHITE).monospace());
-                            if ui.button("+").on_hover_text("Zoom in (scroll wheel, double-click)").clicked() {
+                            if theme::icon_button_sized(ui, Icon::Plus, "Zoom in (scroll wheel, double-click)", false, false, 26.0).clicked() {
                                 self.viewer.zoom *= 1.25;
                                 self.viewer.clamp();
                             }
@@ -1077,7 +1100,7 @@ impl App {
                             }
                             if is_screen && !is_local {
                                 ui.separator();
-                                ui.label("🔊");
+                                theme::icon_label(ui, Icon::Speaker, 16.0, Color32::WHITE);
                                 let k = gain_key(&participant, true);
                                 let mut v = self.media.gain(&k) * 100.0;
                                 if ui.add(egui::Slider::new(&mut v, 0.0..=200.0).show_value(false)).on_hover_text("Stream volume").changed() {
@@ -1085,7 +1108,7 @@ impl App {
                                 }
                             }
                             ui.separator();
-                            if ui.button(if self.theater { "🗗" } else { "⛶" }).on_hover_text("Fullscreen").clicked() {
+                            if theme::icon_button_sized(ui, if self.theater { Icon::ExitFullscreen } else { Icon::Fullscreen }, "Fullscreen", false, false, 26.0).clicked() {
                                 self.theater = !self.theater;
                                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.theater));
                             }
@@ -1225,8 +1248,14 @@ impl App {
                 ui.add_space(12.0);
                 theme::section_label(ui, "Encryption");
                 match self.verified {
-                    Some(true) => ui.label(RichText::new("✔ This session is verified").color(GREEN)),
-                    Some(false) => ui.label(RichText::new("⚠ This session is not verified").color(YELLOW)),
+                    Some(true) => ui.horizontal(|ui| {
+                        theme::icon_label(ui, Icon::Check, 14.0, GREEN);
+                        ui.label(RichText::new("This session is verified").color(GREEN))
+                    }).inner,
+                    Some(false) => ui.horizontal(|ui| {
+                        theme::icon_label(ui, Icon::Warn, 14.0, YELLOW);
+                        ui.label(RichText::new("This session is not verified").color(YELLOW))
+                    }).inner,
                     None => ui.label(""),
                 };
                 ui.label(
@@ -1276,7 +1305,7 @@ impl App {
                         ui.set_max_width(380.0);
                         ui.horizontal(|ui| {
                             ui.add(egui::Label::new(RichText::new(e).color(TEXT_STRONG)).wrap());
-                            if ui.small_button("✕").clicked() {
+                            if theme::icon_button_sized(ui, Icon::Close, "Dismiss", false, false, 20.0).clicked() {
                                 dismiss = Some(i);
                             }
                         });
@@ -1305,12 +1334,12 @@ impl TileKind {
     }
 }
 
-fn stage_button(ui: &mut egui::Ui, icon: &str, tip: &str, active: bool) -> egui::Response {
+fn stage_button(ui: &mut egui::Ui, icon: Icon, tip: &str, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(44.0, 44.0), Sense::click());
     let fill = if active { ACCENT_STRONG } else if resp.hovered() { BG_SELECTED } else { BG_SIDEBAR };
     ui.painter().circle_filled(rect.center(), 22.0, fill);
     let fg = if active { Color32::BLACK } else { TEXT_STRONG };
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(18.0), fg);
+    crate::icons::paint(ui.painter(), crate::icons::square(rect.center(), 20.0), icon, fg);
     ui.add_space(8.0);
     resp.on_hover_text(tip)
 }

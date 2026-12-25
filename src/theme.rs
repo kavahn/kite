@@ -1,6 +1,7 @@
 //! Minimal black-and-grey dark theme and small drawing helpers. Colour is reserved for signals
 //! (speaking = green, live/danger = red, warnings = amber).
 
+use crate::icons::{self, Icon};
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Pos2, Rect, Response, RichText, Sense, Stroke, TextStyle,
     Ui, Vec2, epaint::CircleShape,
@@ -26,6 +27,7 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8f, 0x8f, 0x8f);
 pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x5e, 0x5e, 0x5e);
 
 pub fn apply(ctx: &egui::Context) {
+    install_fallback_fonts(ctx);
     ctx.set_theme(egui::Theme::Dark);
     let mut style = (*ctx.global_style()).clone();
     style.text_styles = [
@@ -132,9 +134,12 @@ pub fn paint_avatar(ui: &Ui, center: Pos2, seed: &str, name: &str, size: f32, ri
 }
 
 /// Round icon button like Discord's bottom-bar controls. `danger` = red background.
-pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str, active: bool, danger: bool) -> Response {
-    let size = Vec2::splat(32.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str, active: bool, danger: bool) -> Response {
+    icon_button_sized(ui, icon, tooltip, active, danger, 32.0)
+}
+
+pub fn icon_button_sized(ui: &mut Ui, icon: Icon, tooltip: &str, active: bool, danger: bool, side: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     let bg = if danger {
         if resp.hovered() { Color32::from_rgb(0xc8, 0x3c, 0x3c) } else { RED }
     } else if resp.hovered() {
@@ -145,9 +150,44 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str, active: bool, danger:
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
-    let fg = if danger { Color32::WHITE } else if active { RED } else { TEXT_MUTED };
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, FontId::proportional(17.0), fg);
+    let fg = if danger {
+        Color32::WHITE
+    } else if active {
+        RED
+    } else if resp.hovered() {
+        TEXT_STRONG
+    } else {
+        TEXT_MUTED
+    };
+    icons::paint(ui.painter(), icons::square(rect.center(), side * 0.55), icon, fg);
     resp.on_hover_text(tooltip)
+}
+
+/// A non-interactive icon sized like text.
+pub fn icon_label(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    icons::paint(ui.painter(), rect.shrink(size * 0.1), icon, color);
+    resp
+}
+
+/// Button with an icon followed by text. `fill` = None uses the normal button background.
+pub fn icon_text_button(ui: &mut Ui, icon: Icon, text: &str, min_size: Vec2, enabled: bool, fill: Option<Color32>) -> Response {
+    let font = FontId::proportional(14.0);
+    let fg = if enabled { TEXT_STRONG } else { TEXT_FAINT };
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, fg);
+    let icon_side = 15.0;
+    let content_w = icon_side + 7.0 + galley.size().x;
+    let size = Vec2::new(min_size.x.max(content_w + 20.0), min_size.y.max(28.0));
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let base = fill.unwrap_or(BG_INPUT);
+    let bg = if enabled && resp.hovered() { base.gamma_multiply(1.35) } else { base };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(6), bg);
+    let x0 = rect.center().x - content_w / 2.0;
+    icons::paint(p, Rect::from_min_size(Pos2::new(x0, rect.center().y - icon_side / 2.0), Vec2::splat(icon_side)), icon, fg);
+    p.galley(Pos2::new(x0 + icon_side + 7.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+    resp
 }
 
 /// Filled pill button (primary actions).
@@ -191,4 +231,68 @@ pub fn fit_rect(area: Rect, w: f32, h: f32) -> Rect {
     }
     let scale = (area.width() / w).min(area.height() / h);
     Rect::from_center_size(area.center(), Vec2::new(w * scale, h * scale))
+}
+
+/// egui's bundled fonts cover Latin text and a small emoji subset; anything else (symbols, CJK,
+/// most emoji in room names and messages) would draw as squares. Append whatever common system
+/// fonts exist as fallbacks, after the bundled ones so the normal look is unchanged.
+fn install_fallback_fonts(ctx: &egui::Context) {
+    #[cfg(windows)]
+    const CANDIDATES: &[(&str, u32)] = &[
+        (r"C:\Windows\Fonts\segoeui.ttf", 0),
+        (r"C:\Windows\Fonts\seguisym.ttf", 0),
+        (r"C:\Windows\Fonts\seguiemj.ttf", 0),
+        (r"C:\Windows\Fonts\msyh.ttc", 0),
+        (r"C:\Windows\Fonts\YuGothR.ttc", 0),
+        (r"C:\Windows\Fonts\malgun.ttf", 0),
+    ];
+    #[cfg(not(windows))]
+    const CANDIDATES: &[(&str, u32)] = &[
+        ("/usr/share/fonts/noto/NotoSans-Regular.ttf", 0),
+        ("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", 0),
+        ("/usr/share/fonts/TTF/DejaVuSans.ttf", 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
+        ("/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf", 0),
+        ("/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf", 0),
+        ("/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf", 0),
+        ("/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf", 0),
+        ("/usr/share/fonts/noto/NotoEmoji-Regular.ttf", 0),
+        ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 0),
+        ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
+    ];
+    let mut defs = egui::FontDefinitions::default();
+    let mut added = 0;
+    for (i, (path, index)) in CANDIDATES.iter().enumerate() {
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        let name = format!("system-fallback-{i}");
+        let mut data = egui::FontData::from_owned(bytes);
+        data.index = *index;
+        defs.font_data.insert(name.clone(), std::sync::Arc::new(data));
+        for fam in [FontFamily::Proportional, FontFamily::Monospace] {
+            defs.families.entry(fam).or_default().push(name.clone());
+        }
+        added += 1;
+    }
+    if added > 0 {
+        ctx.set_fonts(defs);
+    }
+    tracing::debug!("loaded {added} fallback fonts");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fallback_fonts_load_and_cover_symbols() {
+        let ctx = eframe::egui::Context::default();
+        super::install_fallback_fonts(&ctx);
+        let mut ok = false;
+        let _ = ctx.run_pass(Default::default(), |ctx| {
+            ctx.fonts_mut(|f| {
+                let id = eframe::egui::FontId::proportional(14.0);
+                // ✔ (U+2714), 中 (CJK), ★ (U+2605)
+                ok = ['✔', '中', '★'].iter().all(|c| f.has_glyph(&id, *c));
+            });
+        });
+        assert!(ok || !std::path::Path::new("/usr/share/fonts/noto").exists());
+    }
 }

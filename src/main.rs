@@ -3,6 +3,7 @@
 mod audio;
 mod backend;
 mod call;
+mod icons;
 mod media;
 mod screen;
 mod rtc;
