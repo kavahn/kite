@@ -30,6 +30,8 @@ use crate::{
 
 #[path = "chat.rs"]
 mod chat;
+#[path = "settings.rs"]
+mod settings;
 
 /// Background enumeration of screens/windows with thumbnails for the Go Live dialog.
 struct Picker {
@@ -78,6 +80,9 @@ struct Prefs {
     /// Ask before uploading files bigger than this.
     upload_limit_gb: f32,
     link_previews: bool,
+    voice: crate::dsp::VoiceSettings,
+    keybinds: crate::hotkeys::Keybinds,
+    video: settings::VideoPrefs,
 }
 
 impl Default for Prefs {
@@ -89,6 +94,9 @@ impl Default for Prefs {
             notifications: true,
             upload_limit_gb: 1.0,
             link_previews: true,
+            voice: Default::default(),
+            keybinds: Default::default(),
+            video: Default::default(),
         }
     }
 }
@@ -170,6 +178,13 @@ pub struct App {
     /// App-side screen/window picker (not used when the OS portal picks).
     picker: Option<Picker>,
     settings_open: bool,
+    settings: settings::SettingsState,
+    hotkeys: Option<crate::hotkeys::Global>,
+    hotkeys_tried: bool,
+    /// Streams shown in their own OS windows.
+    popouts: Vec<String>,
+    /// Chosen receive quality per camera track.
+    video_quality: HashMap<String, crate::media::ReceiveQuality>,
     prefs: Prefs,
     window_focused: bool,
 }
@@ -198,6 +213,8 @@ impl App {
         theme::apply(ctx);
         *media.gains.lock() = prefs.gains.clone();
         *media.master.lock() = prefs.master;
+        media.set_voice(&prefs.voice);
+        *media.camera_quality.lock() = prefs.video.camera_quality;
         Self {
             cmd,
             ev,
@@ -229,6 +246,11 @@ impl App {
             go_live_open: false,
             picker: None,
             settings_open: false,
+            settings: Default::default(),
+            hotkeys: None,
+            hotkeys_tried: false,
+            popouts: Vec::new(),
+            video_quality: HashMap::new(),
             prefs,
             window_focused: true,
         }
@@ -244,6 +266,34 @@ impl App {
         let _ = std::fs::create_dir_all(crate::session::data_dir());
         if let Ok(d) = serde_json::to_vec_pretty(&self.prefs) {
             let _ = std::fs::write(prefs_path(), d);
+        }
+    }
+
+    /// Join/leave/stream sounds from the change between two call states.
+    fn call_sounds(&self, new: &CallUi) {
+        use crate::media::Sound;
+        let old = &self.call;
+        let was = old.phase == CallPhase::Connected;
+        let now = new.phase == CallPhase::Connected;
+        if now && !was {
+            self.media.play_sound(Sound::Join);
+            return;
+        }
+        if was && !now {
+            self.media.play_sound(Sound::Leave);
+            return;
+        }
+        if !now {
+            return;
+        }
+        let ids = |c: &CallUi| c.participants.iter().filter(|p| !p.is_local).map(|p| p.identity.clone()).collect::<HashSet<_>>();
+        let (a, b) = (ids(old), ids(new));
+        if b.difference(&a).next().is_some() {
+            self.media.play_sound(Sound::Join);
+        } else if a.difference(&b).next().is_some() {
+            self.media.play_sound(Sound::Leave);
+        } else if new.participants.iter().any(|p| !p.is_local && p.sharing && old.participants.iter().any(|q| q.identity == p.identity && !q.sharing)) {
+            self.media.play_sound(Sound::StreamStart);
         }
     }
 
@@ -311,6 +361,7 @@ impl App {
                 if c.phase == CallPhase::Idle && self.theater {
                     self.theater = false;
                 }
+                self.call_sounds(&c);
                 self.call = c;
             }
         }
@@ -645,6 +696,7 @@ impl App {
                         if ui.link(RichText::new(&room_name).small().color(TEXT_MUTED)).clicked() {
                             self.selected = self.call.room.clone();
                         }
+                        self.connection_line(ui);
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::icon_button(ui, Icon::Phone, "Disconnect", false, true).clicked() {
@@ -710,16 +762,11 @@ impl App {
                     }
                     let deaf = self.media.deafened.load(Ordering::Relaxed);
                     if theme::icon_button(ui, if deaf { Icon::HeadphonesOff } else { Icon::Headphones }, if deaf { "Undeafen" } else { "Deafen" }, deaf, false).clicked() {
-                        self.media.deafened.store(!deaf, Ordering::Relaxed);
-                        if self.in_call() && !self.call.muted && !deaf {
-                            self.send(Cmd::SetMuted(true));
-                        }
+                        self.toggle_deafen();
                     }
                     let muted = self.call.muted;
-                    if theme::icon_button(ui, if muted { Icon::MicOff } else { Icon::Mic }, if muted { "Unmute" } else { "Mute" }, muted, false).clicked()
-                        && self.in_call()
-                    {
-                        self.send(Cmd::SetMuted(!muted));
+                    if theme::icon_button(ui, if muted { Icon::MicOff } else { Icon::Mic }, if muted { "Unmute" } else { "Mute" }, muted, false).clicked() {
+                        self.toggle_mute();
                     }
                 });
             });
@@ -817,11 +864,11 @@ impl App {
                     ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
                     let muted = self.call.muted;
                     if stage_button(ui, if muted { Icon::MicOff } else { Icon::Mic }, if muted { "Unmute" } else { "Mute" }, muted).clicked() {
-                        self.send(Cmd::SetMuted(!muted));
+                        self.toggle_mute();
                     }
                     let deaf = self.media.deafened.load(Ordering::Relaxed);
                     if stage_button(ui, if deaf { Icon::HeadphonesOff } else { Icon::Headphones }, if deaf { "Undeafen" } else { "Deafen" }, deaf).clicked() {
-                        self.media.deafened.store(!deaf, Ordering::Relaxed);
+                        self.toggle_deafen();
                     }
                     let sharing = self.call.sharing;
                     let share = stage_button(ui, Icon::Screen, if sharing { "Stop streaming" } else { "Share your screen" }, sharing);
@@ -944,6 +991,11 @@ impl App {
                     p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5, TEXT_MUTED), egui::StrokeKind::Inside);
                 }
                 let (participant, is_screen, is_local) = (t.participant.clone(), t.is_screen, t.is_local);
+                if !is_local && let Some(q) = self.media.stats.lock().quality.get(&participant).copied() {
+                    let x = if is_screen { rect.right() - 54.0 } else { rect.right() - 10.0 };
+                    settings::paint_bars(&p, Pos2::new(x, rect.top() + 17.0), q);
+                }
+                self.paint_stats_box(&p, rect, key);
                 let mut stop = false;
                 if !is_local && ui.rect_contains_pointer(rect) {
                     // Hover button, top-left: stop receiving this video.
@@ -959,16 +1011,20 @@ impl App {
                     self.focused_tile = Some(key.clone());
                     self.viewer = Viewer::default();
                 }
-                if !is_local {
-                    resp.context_menu(|ui| {
+                let key = key.clone();
+                resp.context_menu(|ui| {
+                    if !is_local {
                         if ui.button(if is_screen { "Stop watching stream" } else { "Turn off video" }).clicked() {
                             stop = true;
                             ui.close();
                         }
+                    }
+                    self.video_menu(ui, &key, is_screen || is_local);
+                    if !is_local {
                         ui.separator();
                         self.volume_menu(ui, &participant, is_screen);
-                    });
-                }
+                    }
+                });
                 if stop {
                     self.send(Cmd::SetWatching { identity: participant, screen: is_screen, watching: false });
                 }
@@ -998,6 +1054,9 @@ impl App {
                     p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(2.0, GREEN), egui::StrokeKind::Inside);
                 }
                 label_box(&p, part.name.clone(), part.muted);
+                if let Some(q) = self.media.stats.lock().quality.get(&part.identity).copied() {
+                    settings::paint_bars(&p, Pos2::new(rect.right() - 10.0, rect.top() + 17.0), q);
+                }
                 if !part.is_local {
                     let (ident, has_sa) = (part.identity.clone(), part.has_screen_audio);
                     resp.context_menu(|ui| {
@@ -1075,7 +1134,14 @@ impl App {
         }
         p.image(tex_id, rect, self.viewer.uv(), Color32::WHITE);
 
-        let info = format!("{label}  ·  {}×{}  ·  {:.0} fps", size[0], size[1], fps);
+        let extra = {
+            let st = self.media.stats.lock();
+            st.tracks.get(key).map(|t| {
+                let codec = if t.codec.is_empty() { String::new() } else { format!("  ·  {}", t.codec.to_uppercase()) };
+                format!("{codec}  ·  {}", settings::fmt_kbps(t.kbps))
+            })
+        };
+        let info = format!("{label}  ·  {}×{}  ·  {:.0} fps{}", size[0], size[1], fps, extra.unwrap_or_default());
         let g = p.layout_no_wrap(info, egui::FontId::proportional(12.0), Color32::WHITE);
         let ir = Rect::from_min_size(area.min + Vec2::new(10.0, 10.0), g.size() + Vec2::new(14.0, 8.0));
         p.rect_filled(ir, CornerRadius::same(6), Color32::from_black_alpha(170));
@@ -1118,6 +1184,10 @@ impl App {
                             }
                             if ui.button("Fit").clicked() {
                                 self.viewer = Viewer::default();
+                            }
+                            if !self.popouts.iter().any(|k| k == key) && ui.button("Pop out").on_hover_text("Open in its own window").clicked() {
+                                self.popouts.push(key.to_owned());
+                                self.focused_tile = None;
                             }
                             if is_screen && !is_local {
                                 ui.separator();
@@ -1262,107 +1332,76 @@ impl App {
         }
     }
 
-    fn settings_dialog(&mut self, ctx: &egui::Context) {
-        if !self.settings_open {
-            return;
+    fn general_page(&mut self, ui: &mut egui::Ui) {
+        theme::section_label(ui, "Notifications");
+        ui.checkbox(&mut self.prefs.notifications, "Desktop notifications for new messages");
+        ui.add_space(12.0);
+        theme::section_label(ui, "Files and links");
+        ui.horizontal(|ui| {
+            ui.label("Ask before uploading files over");
+            ui.add(egui::DragValue::new(&mut self.prefs.upload_limit_gb).range(0.01..=1000.0).speed(0.05).suffix(" GB"));
+        });
+        if let Some(max) = *self.shared.server_max_upload.lock() {
+            let part = max.saturating_sub(64 * 1024).clamp(1024 * 1024, 90 * 1024 * 1024);
+            ui.label(
+                RichText::new(format!(
+                    "Your server takes up to {} per upload. Bigger files are split into parts of {} that only this app can put back together.",
+                    crate::files::human_size(max),
+                    crate::files::human_size(part)
+                ))
+                .small()
+                .color(TEXT_FAINT),
+            );
         }
-        let mut open = true;
-        egui::Window::new(RichText::new("Settings").strong().size(17.0))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(460.0, 0.0))
-            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(Margin::same(20)))
-            .show(ctx, |ui| {
-                theme::section_label(ui, "Voice");
-                let mut m = *self.media.master.lock() * 100.0;
-                ui.horizontal(|ui| {
-                    ui.label("Output volume");
-                    if ui.add(egui::Slider::new(&mut m, 0.0..=200.0).suffix("%")).changed() {
-                        *self.media.master.lock() = m / 100.0;
-                    }
-                });
-                ui.label(
-                    RichText::new("Echo cancellation, noise suppression and auto gain are always on. Right-click someone in a call to set their volume.")
-                        .small()
-                        .color(TEXT_FAINT),
-                );
-                ui.add_space(12.0);
-                theme::section_label(ui, "Notifications");
-                ui.checkbox(&mut self.prefs.notifications, "Desktop notifications for new messages");
-                ui.add_space(12.0);
-                theme::section_label(ui, "Files and links");
-                ui.horizontal(|ui| {
-                    ui.label("Ask before uploading files over");
-                    ui.add(egui::DragValue::new(&mut self.prefs.upload_limit_gb).range(0.01..=1000.0).speed(0.05).suffix(" GB"));
-                });
-                if let Some(max) = *self.shared.server_max_upload.lock() {
-                    let part = max.saturating_sub(64 * 1024).clamp(1024 * 1024, 90 * 1024 * 1024);
-                    ui.label(
-                        RichText::new(format!(
-                            "Your server takes up to {} per upload. Bigger files are split into parts of {} that only this app can put back together.",
-                            crate::files::human_size(max),
-                            crate::files::human_size(part)
-                        ))
-                        .small()
-                        .color(TEXT_FAINT),
-                    );
-                }
-                ui.checkbox(&mut self.prefs.link_previews, "Show link previews");
-                ui.label(
-                    RichText::new("Previews are fetched by your homeserver, so linked sites never see your IP address.")
-                        .small()
-                        .color(TEXT_FAINT),
-                );
-                if self.shared.previews_off.load(Ordering::Relaxed) {
-                    ui.label(
-                        RichText::new("Your server has link previews turned off (url_preview_enabled in Synapse).")
-                            .small()
-                            .color(YELLOW),
-                    );
-                }
-                ui.add_space(12.0);
-                theme::section_label(ui, "Encryption");
-                match self.verified {
-                    Some(true) => ui.horizontal(|ui| {
-                        theme::icon_label(ui, Icon::Check, 14.0, GREEN);
-                        ui.label(RichText::new("This session is verified").color(GREEN))
-                    }).inner,
-                    Some(false) => ui.horizontal(|ui| {
-                        theme::icon_label(ui, Icon::Warn, 14.0, YELLOW);
-                        ui.label(RichText::new("This session is not verified").color(YELLOW))
-                    }).inner,
-                    None => ui.label(""),
-                };
-                ui.label(
-                    RichText::new("Enter your recovery key to verify this session and read older encrypted history.")
-                        .small()
-                        .color(TEXT_MUTED),
-                );
-                ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.recovery_key).password(true).desired_width(300.0).hint_text("Recovery key"));
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.button("Verify").clicked() || enter) && !self.recovery_key.is_empty() {
-                        let key = std::mem::take(&mut self.recovery_key);
-                        self.send(Cmd::Recover { key });
-                    }
-                });
-                ui.add_space(12.0);
-                theme::section_label(ui, "Account");
-                if let Some((u, d)) = &self.me {
-                    ui.label(RichText::new(format!("{u} · device {d}")).color(TEXT_MUTED));
-                }
-                ui.label(RichText::new(&self.status).small().color(TEXT_FAINT));
-                ui.add_space(6.0);
-                if theme::pill(ui, "Log out", RED).clicked() {
-                    self.send(Cmd::Logout);
-                    self.settings_open = false;
-                }
-            });
-        if !open {
+        ui.checkbox(&mut self.prefs.link_previews, "Show link previews");
+        ui.label(
+            RichText::new("Previews are fetched by your homeserver, so linked sites never see your IP address.")
+                .small()
+                .color(TEXT_FAINT),
+        );
+        if self.shared.previews_off.load(Ordering::Relaxed) {
+            ui.label(
+                RichText::new("Your server has link previews turned off (url_preview_enabled in Synapse).")
+                    .small()
+                    .color(YELLOW),
+            );
+        }
+        ui.add_space(12.0);
+        theme::section_label(ui, "Encryption");
+        match self.verified {
+            Some(true) => ui.horizontal(|ui| {
+                theme::icon_label(ui, Icon::Check, 14.0, GREEN);
+                ui.label(RichText::new("This session is verified").color(GREEN))
+            }).inner,
+            Some(false) => ui.horizontal(|ui| {
+                theme::icon_label(ui, Icon::Warn, 14.0, YELLOW);
+                ui.label(RichText::new("This session is not verified").color(YELLOW))
+            }).inner,
+            None => ui.label(""),
+        };
+        ui.label(
+            RichText::new("Enter your recovery key to verify this session and read older encrypted history.")
+                .small()
+                .color(TEXT_MUTED),
+        );
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.recovery_key).password(true).desired_width(300.0).hint_text("Recovery key"));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui.button("Verify").clicked() || enter) && !self.recovery_key.is_empty() {
+                let key = std::mem::take(&mut self.recovery_key);
+                self.send(Cmd::Recover { key });
+            }
+        });
+        ui.add_space(12.0);
+        theme::section_label(ui, "Account");
+        if let Some((u, d)) = &self.me {
+            ui.label(RichText::new(format!("{u} · device {d}")).color(TEXT_MUTED));
+        }
+        ui.label(RichText::new(&self.status).small().color(TEXT_FAINT));
+        ui.add_space(6.0);
+        if theme::pill(ui, "Log out", RED).clicked() {
+            self.send(Cmd::Logout);
             self.settings_open = false;
-            self.save_prefs();
         }
     }
 
@@ -1465,6 +1504,7 @@ impl eframe::App for App {
             return;
         }
         self.sync_textures(&ctx);
+        self.keybinds_frame(&ctx);
         if !self.theater {
             self.rail(ui);
             self.sidebar(ui);
@@ -1472,6 +1512,7 @@ impl eframe::App for App {
         self.main_area(ui);
         self.go_live_dialog(&ctx);
         self.settings_dialog(&ctx);
+        self.popout_windows(&ctx);
         self.chat_overlays(&ctx);
         self.error_toasts(&ctx);
         if self.in_call() {

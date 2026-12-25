@@ -3,7 +3,9 @@
 mod audio;
 mod backend;
 mod call;
+mod dsp;
 mod files;
+mod hotkeys;
 mod icons;
 mod markdown;
 mod media;
@@ -45,6 +47,8 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    // The UI thread runs inside the runtime too, so it can spawn tasks (global shortcuts).
+    let _rt_guard = rt.enter();
     let handle = rt.handle().clone();
     let media = media::Media::new();
     let media_ui = media.clone();

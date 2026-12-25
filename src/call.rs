@@ -617,11 +617,149 @@ impl CallManager {
                 me.publish_participants(a);
             }
         });
+        // Connection numbers for the stats overlay and the ping display.
+        let me = self.clone();
+        let stats = tokio::spawn(async move { me.stats_loop().await });
         if let Some(a) = self.active.lock().await.as_mut() {
             a.tasks.push(handle);
             a.tasks.push(ticker);
+            a.tasks.push(stats);
         }
         Ok(())
+    }
+
+    async fn stats_loop(&self) {
+        use livekit::webrtc::stats::RtcStats as S;
+        let mut prev: HashMap<String, (u64, Instant)> = HashMap::new();
+        let kbps = |prev: &mut HashMap<String, (u64, Instant)>, key: &str, bytes: u64| -> f64 {
+            let now = Instant::now();
+            let r = match prev.get(key) {
+                Some((b, t)) if bytes >= *b => (bytes - b) as f64 * 8.0 / 1000.0 / now.duration_since(*t).as_secs_f64().max(0.1),
+                _ => 0.0,
+            };
+            prev.insert(key.to_owned(), (bytes, now));
+            r
+        };
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let (lk, tracks) = {
+                let g = self.active.lock().await;
+                let Some(a) = g.as_ref() else { break };
+                let mut tracks = Vec::new();
+                for p in a.lk.remote_participants().values() {
+                    for (sid, publication) in p.track_publications() {
+                        if let Some(t @ RemoteTrack::Video(_)) = publication.track() {
+                            tracks.push((sid.to_string(), t));
+                        }
+                    }
+                }
+                (a.lk.clone(), tracks)
+            };
+            let mut out = crate::media::CallStats { quality: self.media.stats.lock().quality.clone(), ..Default::default() };
+            if let Ok(s) = lk.get_stats().await {
+                let rtt = s
+                    .publisher_stats
+                    .iter()
+                    .chain(&s.subscriber_stats)
+                    .filter_map(|x| match x {
+                        S::CandidatePair(c) if c.candidate_pair.nominated && c.candidate_pair.current_round_trip_time > 0.0 => {
+                            Some(c.candidate_pair.current_round_trip_time)
+                        }
+                        _ => None,
+                    })
+                    .fold(f64::MAX, f64::min);
+                out.ping_ms = (rtt < f64::MAX).then_some(rtt * 1000.0);
+                let sent: u64 = s.publisher_stats.iter().filter_map(|x| if let S::OutboundRtp(o) = x { Some(o.sent.bytes_sent) } else { None }).sum();
+                let recv: u64 = s.subscriber_stats.iter().filter_map(|x| if let S::InboundRtp(i) = x { Some(i.inbound.bytes_received) } else { None }).sum();
+                out.out_kbps = kbps(&mut prev, "_out", sent);
+                out.in_kbps = kbps(&mut prev, "_in", recv);
+                // Our own screen share, as sent.
+                let codec_of = |list: &[S], id: &str| {
+                    list.iter()
+                        .find_map(|x| match x {
+                            S::Codec(c) if c.rtc.id == id => Some(c.codec.mime_type.trim_start_matches("video/").to_owned()),
+                            _ => None,
+                        })
+                        .unwrap_or_default()
+                };
+                let mut best: Option<(u64, crate::media::TrackStats)> = None;
+                for x in &s.publisher_stats {
+                    if let S::OutboundRtp(o) = x
+                        && o.stream.kind == "video"
+                        && o.outbound.frame_width > 0
+                    {
+                        let px = o.outbound.frame_width as u64 * o.outbound.frame_height as u64;
+                        if best.as_ref().is_none_or(|(b, _)| px > *b) {
+                            best = Some((
+                                px,
+                                crate::media::TrackStats {
+                                    codec: codec_of(&s.publisher_stats, &o.stream.codec_id),
+                                    width: o.outbound.frame_width,
+                                    height: o.outbound.frame_height,
+                                    fps: o.outbound.frames_per_second,
+                                    kbps: 0.0,
+                                    ..Default::default()
+                                },
+                            ));
+                        }
+                    }
+                }
+                let video_sent: u64 = s
+                    .publisher_stats
+                    .iter()
+                    .filter_map(|x| if let S::OutboundRtp(o) = x && o.stream.kind == "video" { Some(o.sent.bytes_sent) } else { None })
+                    .sum();
+                if let Some((_, mut t)) = best {
+                    t.kbps = kbps(&mut prev, "_local_video", video_sent);
+                    out.tracks.insert("local-screen".into(), t);
+                }
+            }
+            for (sid, track) in tracks {
+                let Ok(list) = track.get_stats().await else { continue };
+                let Some(i) = list.iter().find_map(|x| match x {
+                    S::InboundRtp(i) if i.stream.kind == "video" => Some(i.clone()),
+                    _ => None,
+                }) else {
+                    continue;
+                };
+                let codec = list
+                    .iter()
+                    .find_map(|x| match x {
+                        S::Codec(c) if c.rtc.id == i.stream.codec_id => Some(c.codec.mime_type.trim_start_matches("video/").to_owned()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let k = kbps(&mut prev, &sid, i.inbound.bytes_received);
+                out.tracks.insert(
+                    sid,
+                    crate::media::TrackStats {
+                        codec,
+                        width: i.inbound.frame_width,
+                        height: i.inbound.frame_height,
+                        fps: i.inbound.frames_per_second,
+                        kbps: k,
+                        packets_lost: i.received.packets_lost,
+                        jitter_ms: i.received.jitter * 1000.0,
+                        frames_dropped: i.inbound.frames_dropped,
+                    },
+                );
+            }
+            *self.media.stats.lock() = out;
+            self.media.repaint();
+        }
+        *self.media.stats.lock() = Default::default();
+    }
+
+    pub async fn set_video_quality(&self, sid: String, q: crate::media::ReceiveQuality) {
+        let g = self.active.lock().await;
+        let Some(a) = g.as_ref() else { return };
+        for p in a.lk.remote_participants().values() {
+            for (s, publication) in p.track_publications() {
+                if s.to_string() == sid && publication.simulcasted() {
+                    publication.set_video_quality(video_quality(q));
+                }
+            }
+        }
     }
 
     /// Returns true when the room is gone.
@@ -636,6 +774,10 @@ impl CallManager {
                 // auto_subscribe re-subscribes new publications; honour "stop watching".
                 let is_screen_src = matches!(source, TrackSource::Screenshare | TrackSource::ScreenshareAudio);
                 let watchable = is_screen_src || source == TrackSource::Camera;
+                if source == TrackSource::Camera && publication.simulcasted() {
+                    let q = *self.media.camera_quality.lock();
+                    publication.set_video_quality(video_quality(q));
+                }
                 if watchable && a.stopped.contains(&(identity.clone(), is_screen_src)) {
                     publication.set_subscribed(false);
                     return false;
@@ -721,6 +863,16 @@ impl CallManager {
                 if let Some(a) = self.active.lock().await.as_ref() {
                     self.publish_participants(a);
                 }
+            }
+            RoomEvent::ConnectionQualityChanged { participant, quality } => {
+                let q = match quality {
+                    ConnectionQuality::Excellent => 3,
+                    ConnectionQuality::Good => 2,
+                    ConnectionQuality::Poor => 1,
+                    ConnectionQuality::Lost => 0,
+                };
+                self.media.stats.lock().quality.insert(participant.identity().to_string(), q);
+                self.media.repaint();
             }
             RoomEvent::Disconnected { reason } => {
                 warn!("LiveKit disconnected: {reason:?}");
@@ -959,4 +1111,14 @@ async fn send_key(client: &Client, room_id: &OwnedRoomId, member_id: &str, key: 
     }
     info!("sent media key index {} to {} device(s)", key.index, devices.len());
     Ok(())
+}
+
+fn video_quality(q: crate::media::ReceiveQuality) -> livekit::track::VideoQuality {
+    use crate::media::ReceiveQuality as R;
+    use livekit::track::VideoQuality as V;
+    match q {
+        R::Auto | R::High => V::High,
+        R::Medium => V::Medium,
+        R::Low => V::Low,
+    }
 }

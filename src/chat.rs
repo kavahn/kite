@@ -1365,15 +1365,72 @@ mod shot {
         });
         app.composer = String::new();
 
+        let settings_tab = std::env::var("SETTINGS").ok();
+        if let Some(t) = &settings_tab {
+            app.settings_open = true;
+            app.settings.tab = match t.as_str() {
+                "video" => settings::Tab::Video,
+                "keybinds" => settings::Tab::Keybinds,
+                "general" => settings::Tab::General,
+                _ => settings::Tab::Voice,
+            };
+            app.call.phase = CallPhase::Connected;
+            let mut v = app.prefs.voice.clone();
+            crate::dsp::apply_preset(&mut v, "Broadcast");
+            app.prefs.voice = v;
+        }
         let hover = Pos2::new(700.0, std::env::var("HOVER_Y").ok().and_then(|v| v.parse().ok()).unwrap_or(330.0));
         let mut textures: HashMap<TextureId, (usize, usize, Vec<Color32>)> = HashMap::new();
         let mut last = None;
-        for pass in 0..4 {
+        let passes = if settings_tab.is_some() { 16 } else { 4 };
+        for pass in 0..passes {
             let mut input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32))),
                 ..Default::default()
             };
             input.events.push(egui::Event::PointerMoved(hover));
+            if settings_tab.is_some() {
+                *app.media.meter.lock() = crate::media::MicMeter {
+                    frame: crate::dsp::FrameMeter {
+                        input_db: -27.0,
+                        output_db: -18.0,
+                        output_peak_db: -7.0,
+                        gate_open: true,
+                        comp_db: -4.5,
+                        limit_db: -0.4,
+                        noise_floor_db: -63.0,
+                    },
+                    vad: 0.9,
+                    transmitting: true,
+                    updated: Some(std::time::Instant::now()),
+                };
+                let mut sc = app.media.scope.lock();
+                sc.clear();
+                let mut seed = 1u32;
+                for i in 0..4096 {
+                    let t = i as f32 / 48_000.0;
+                    let mut x = 0.0;
+                    for h in 1..30 {
+                        x += (2.0 * std::f32::consts::PI * 140.0 * h as f32 * t).sin() * 0.25 / h as f32;
+                    }
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                    x += ((seed >> 16) as f32 / 32768.0 - 1.0) * 0.004;
+                    sc.push_back(x);
+                }
+                drop(sc);
+                if pass == 8
+                    && let Ok(px) = std::env::var("SETTINGS_SCROLL")
+                {
+                    input.events.push(egui::Event::PointerMoved(Pos2::new(800.0, 400.0)));
+                    input.events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: Vec2::new(0.0, -px.parse::<f32>().unwrap_or(0.0)),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                    });
+                }
+            }
             if pass == 2 && std::env::var("PICKER").is_ok() {
                 app.chat.react_for = Some((rid.clone(), "$ev3".into(), Pos2::new(1100.0, 200.0)));
             }
@@ -1385,6 +1442,7 @@ mod shot {
                 app.sidebar(ui);
                 app.main_area(ui);
                 app.chat_overlays(ui.ctx());
+                app.settings_dialog(ui.ctx());
             });
             let mut out = out;
             for (id, delta) in std::mem::take(&mut out.textures_delta.set).into_iter().flat_map(|(id, ds)| ds.into_iter().map(move |d| (id, d))) {

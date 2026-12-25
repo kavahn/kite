@@ -41,6 +41,8 @@ pub enum Cmd {
     /// Stop or resume receiving someone's video. `screen` = their screen share (and its audio),
     /// otherwise their camera. Stopped streams are unsubscribed, so they cost no bandwidth.
     SetWatching { identity: String, screen: bool, watching: bool },
+    /// Simulcast layer for one remote video track.
+    SetVideoQuality { sid: String, quality: crate::media::ReceiveQuality },
 }
 
 /// Backend → UI.

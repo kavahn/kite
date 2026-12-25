@@ -47,6 +47,11 @@ encoder. **Not tested on Windows yet.**
 |---|---|---|
 | 1 | Password login, persisted session, sync | ✅ builds and runs; needs your login to verify end-to-end |
 | 1 | Room and space list (space rail, rooms per space), history, sending | ✅ |
+| 5 | Voice settings: device picker, mic test with loopback, level meter, presets | ⚠️ builds, renders offscreen; **not yet tested in a call** |
+| 5 | Mic chain: input gain → echo cancel / noise suppression (WebRTC or RNNoise) / auto gain / low cut → noise gate → parametric EQ → compressor → limiter | ⚠️ DSP unit-tested; not yet heard in a call |
+| 5 | Push to talk, toggle mute/deafen keybinds, system-wide (portal on Linux, global hotkeys on Windows/macOS) | ⚠️ same |
+| 5 | Join/leave/mute/stream sounds | ⚠️ same |
+| 5 | Ping and connection bars, per-stream stats (resolution, fps, codec, bitrate, loss), camera quality, pop-out windows | ⚠️ same |
 | 4 | Rich timeline: markdown, replies, edits (↑ edits your last message), deletes, reactions with colour emoji, typing indicators, read receipts, day dividers | ⚠️ builds, renders in an offscreen test; **not yet tested on a live server** |
 | 4 | Inline images (click for full size), video/audio/file cards with Save and Open, stickers | ⚠️ same |
 | 4 | Link embeds (title, description, image), fetched by your homeserver | ⚠️ needs `url_preview_enabled` on the server |
@@ -111,6 +116,32 @@ Everything here comes from reading Element Call v0.30.2 (`sdk/`), matrix-js-sdk 
 - Libwebrtc's PipeWire capturer decides the capture frame rate. The client asks for frames at the
   rate you choose.
 
+### Voice and video settings
+Settings → **Voice & audio**:
+- **Devices**: microphone and speakers by name (PulseAudio/PipeWire on Linux, WASAPI on Windows,
+  CoreAudio on macOS). Switching devices during a call doesn't drop you.
+- **Mic test**: "Let's check" plays your processed voice back, with a live meter. Outside a call it
+  opens the mic only while the test runs.
+- **Input mode**: voice activity (automatic, or drag the threshold on the meter) or push to talk
+  with a release delay.
+- **Presets**: Standard, Clear voice, Broadcast, Noisy room, Studio mic. Changing anything after a
+  preset shows "Custom".
+- **Processing**: echo cancellation, noise suppression (WebRTC "Standard" or RNNoise, a small
+  neural net that also removes keyboards and chatter), automatic gain, low-cut filter.
+- **Equalizer**: a ReaEQ-style graph with up to 8 bands (low/high shelf, band, high/low pass, notch)
+  over a live spectrum of what you send. Drag a point for frequency and gain, scroll for width (Q),
+  double-click to add a band or switch one off, right-click to change its type.
+- **Compressor** with transfer curve and gain-reduction meter, **noise gate** timing, **limiter**.
+- **Sounds** for join, leave, mute and streams.
+
+Settings → **Keybinds**: push to talk, toggle mute, toggle deafen. They work in the window, and with
+"Work in other apps" system-wide: on Linux through the desktop's GlobalShortcuts portal (KDE asks
+once, the first time you join a call), on Windows and macOS through global hotkeys.
+
+Settings → **Video**: stream stats on each tile, ping in the voice panel, default camera quality.
+Right-click a stream for its quality (cameras sent in several layers) or **Pop out** into its own
+window (double-click it for fullscreen).
+
 ### Files, images and embeds
 - **Attach** with the ⊕ button, drag files onto the window, or paste an image (Ctrl+V).
 - Files over the limit in Settings (1 GB by default) ask first; **Upload anyway** sends them.
@@ -150,6 +181,8 @@ url_preview_ip_range_blacklist:
 max_upload_size: 95M
 ```
 
+Noise suppression option uses [nnnoiseless](https://github.com/jneem/nnnoiseless) (RNNoise, BSD-3-Clause).
+
 Emoji images are [Twemoji](https://github.com/jdecked/twemoji) (CC-BY 4.0), via `twemoji-assets`.
 
 ### Bridges (Discord, Telegram, WhatsApp…)
@@ -171,7 +204,10 @@ here like any other room, labelled with the network name.
 | `src/session.rs` | session persistence |
 | `src/rtc.rs` | MatrixRTC membership parsing (presence) and SFU identity hashing |
 | `src/call.rs` | joining calls: transports, token, LiveKit, membership, delayed leave, E2EE keys |
-| `src/audio.rs` | cpal mic and speakers, WebRTC APM (AEC/NS/AGC), per-stream mixer |
+| `src/audio.rs` | cpal mic and speakers, device choice, WebRTC APM, RNNoise, per-stream mixer, mic test |
+| `src/dsp.rs` | voice settings and presets, gate, biquad EQ, compressor, limiter, spectrum |
+| `src/hotkeys.rs` | keybinds; system-wide via the portal (Linux) or global-hotkey (Windows/macOS) |
+| `src/settings.rs` | settings window, EQ and compressor graphs, call stats overlays, pop-out windows |
 | `src/screen.rs` | screen capture (portal/PipeWire), stream settings, publishing |
 | `src/media.rs` | video frames and volumes shared between the call and the UI |
 | `src/ui.rs`, `src/theme.rs` | the interface |

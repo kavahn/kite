@@ -40,10 +40,15 @@ mime_guess = "2"
 bytes = "1"
 twemoji-assets = { version = "1.5", default-features = false, features = ["png"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+nnnoiseless = { version = "0.5", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # No system SQLite on Windows.
 matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-sqlite"] }
+
+# Global keybinds (push to talk) on Windows and macOS. Linux uses the desktop portal.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+global-hotkey = "0.11"
 
 [profile.release]
 strip = true
@@ -51,3 +56,7 @@ strip = true
 # On Wayland the screen-share portal answers over D-Bus, which needs a running GLib main loop.
 [target.'cfg(target_os = "linux")'.dependencies]
 livekit = { version = "0.15", features = ["rustls-tls-native-roots", "glib-main-loop"] }
+# PulseAudio/PipeWire host: real device names instead of ALSA's.
+cpal = { version = "0.18", features = ["pulseaudio"] }
+# Global keybinds through the desktop's GlobalShortcuts portal (works on Wayland).
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "global_shortcuts"] }

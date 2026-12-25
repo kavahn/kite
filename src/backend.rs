@@ -239,6 +239,9 @@ pub async fn run(
             Cmd::SetWatching { identity, screen, watching } => {
                 tokio::spawn(async move { calls.set_watching(identity, screen, watching).await });
             }
+            Cmd::SetVideoQuality { sid, quality } => {
+                tokio::spawn(async move { calls.set_video_quality(sid, quality).await });
+            }
         }
     }
 }
