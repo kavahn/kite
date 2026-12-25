@@ -1,4 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 2 212 212" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 40 228 212" width="912" height="848">
   <title>Kite</title>
-  <g transform="rotate(-12 100 110)"><path fill="#000" d="M100 41 C103.5 41 106 46.5 106.5 54 C122 50 146 48 166 56 C182 63 192 76 199 92 C184 82 162 74 142 75 C127 76 116 84 108.5 94 C110.5 105 112.5 117 114 128 C123 150 137 174 153 198 C135 182 115 167 100 161 C85 167 65 182 47 198 C63 174 77 150 86 128 C87.5 117 89.5 105 91.5 94 C84 84 73 76 58 75 C38 74 16 82 1 92 C8 76 18 63 34 56 C54 48 78 50 93.5 54 C94 46.5 96.5 41 100 41 Z"/></g>
+  <mask id="cross" maskUnits="userSpaceOnUse" x="-60" y="0" width="320" height="300">
+    <rect x="-60" y="0" width="320" height="300" fill="#fff"/>
+    <path d="M95 144 C97 148 98.5 151 100 154 C101.5 157 103 160 105.5 165" stroke="#000" stroke-width="24" fill="none"/>
+  </mask>
+  <g transform="rotate(-12 100 140)" fill="none" stroke="#000" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M50 238 C60 214 90 176 100 154 C107 139 111 124 111 110 C138 94 178 96 204 120 C180 70 138 60 108 80 C106 68 94 68 92 80 C62 60 20 70 -4 120 C22 96 62 94 89 110" mask="url(#cross)"/>
+    <path d="M89 110 C89 125 93 139 100 154 C110 176 140 214 150 238"/>
+  </g>
 </svg>
