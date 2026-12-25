@@ -1,0 +1,23 @@
+[package]
+name = "matrix-client"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+matrix-sdk = { version = "0.21", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "sqlite", "experimental-send-custom-to-device", "unstable-msc4354", "rustls-aws-lc-rs"] }
+livekit = { version = "0.15", features = ["rustls-tls-native-roots"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dirs = "6"
+rand = "0.9"
+base64 = "0.22"
+futures-util = "0.3"
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

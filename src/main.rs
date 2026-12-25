@@ -1,0 +1,46 @@
+#![recursion_limit = "256"]
+mod backend;
+mod call;
+mod rtc;
+mod session;
+mod types;
+mod ui;
+
+use eframe::egui;
+use tracing_subscriber::EnvFilter;
+
+fn main() -> eframe::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("warn,matrix_client=info,livekit=warn")),
+        )
+        .init();
+
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (ev_tx, ev_rx) = std::sync::mpsc::channel();
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("matrix-client")
+            .with_app_id("matrix-client")
+            .with_inner_size([1100.0, 720.0])
+            .with_min_inner_size([600.0, 400.0]),
+        ..Default::default()
+    };
+
+    let handle = rt.handle().clone();
+    let result = eframe::run_native(
+        "matrix-client",
+        options,
+        Box::new(move |cc| {
+            let ev = backend::EvSender::new(ev_tx, cc.egui_ctx.clone());
+            handle.spawn(backend::run(cmd_rx, ev));
+            Ok(Box::new(ui::App::new(cmd_tx, ev_rx)))
+        }),
+    );
+    // Let in-flight leave requests finish.
+    rt.shutdown_timeout(std::time::Duration::from_secs(2));
+    result
+}

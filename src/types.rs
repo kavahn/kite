@@ -1,0 +1,106 @@
+//! Messages passed between the UI thread and the async backend.
+
+use matrix_sdk::ruma::OwnedRoomId;
+
+/// UI → backend.
+#[derive(Debug)]
+pub enum Cmd {
+    Login { homeserver: String, user: String, password: String },
+    Logout,
+    /// Load the latest page of history for a room (no-op if already loaded).
+    OpenRoom(OwnedRoomId),
+    /// Load an older page of history.
+    LoadOlder(OwnedRoomId),
+    Send { room: OwnedRoomId, body: String },
+    /// Use the recovery key (Security Key) to fetch cross-signing secrets and key backup.
+    Recover { key: String },
+    JoinCall(OwnedRoomId),
+    LeaveCall,
+    SetMuted(bool),
+    StartScreenShare,
+    StopScreenShare,
+}
+
+/// Backend → UI.
+#[derive(Debug)]
+pub enum Ev {
+    Status(String),
+    Error(String),
+    NeedLogin { error: Option<String> },
+    LoggedIn { user_id: String, device_id: String },
+    Rooms(Vec<RoomEntry>),
+    /// A page of history; `older` = prepend.
+    History { room: OwnedRoomId, msgs: Vec<Msg>, older: bool, has_more: bool },
+    NewMsg { room: OwnedRoomId, msg: Msg },
+    Verified(bool),
+    Call(CallUi),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoomKind {
+    Normal,
+    Space,
+    /// Element Call video room (`org.matrix.msc3417.call`) or legacy `io.element.video`.
+    Video,
+}
+
+#[derive(Debug, Clone)]
+pub struct RoomEntry {
+    pub id: OwnedRoomId,
+    pub name: String,
+    pub kind: RoomKind,
+    /// For spaces: the joined child rooms (by `m.space.child`).
+    pub children: Vec<OwnedRoomId>,
+    pub unread: u64,
+    pub encrypted: bool,
+    /// People currently in this room's MatrixRTC call (display names).
+    pub in_call: Vec<CallMember>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CallMember {
+    pub user_id: String,
+    pub device_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MsgKind {
+    Text,
+    Notice,
+    Emote,
+    /// Unable to decrypt.
+    Utd,
+    Other,
+}
+
+#[derive(Debug, Clone)]
+pub struct Msg {
+    pub event_id: Option<String>,
+    pub sender: String,
+    pub sender_name: String,
+    pub body: String,
+    pub ts_ms: u64,
+    pub kind: MsgKind,
+}
+
+/// State of our own call, for the UI.
+#[derive(Debug, Clone, Default)]
+pub struct CallUi {
+    pub room: Option<OwnedRoomId>,
+    pub phase: CallPhase,
+    pub muted: bool,
+    pub sharing: bool,
+    pub detail: String,
+    /// LiveKit participants we can see (display label, speaking, has screen share).
+    pub participants: Vec<(String, bool, bool)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CallPhase {
+    #[default]
+    Idle,
+    Joining,
+    Connected,
+    Leaving,
+}
