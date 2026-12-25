@@ -1,10 +1,13 @@
 //! Persisting the login session between runs.
 //!
-//! Everything lives in `$XDG_DATA_HOME/matrix-client/` (usually `~/.local/share/matrix-client/`):
+//! Everything lives in `$XDG_DATA_HOME/matrix-client/` (usually `~/.local/share/matrix-client/`;
+//! `%APPDATA%\\matrix-client` on Windows):
 //! - `session.json` (mode 0600): homeserver, access token and the passphrase for the store.
 //! - `store/`: matrix-sdk's sqlite state + crypto store, encrypted with that passphrase.
 
-use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf};
+use std::{fs, io::Write, path::PathBuf};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 
 use anyhow::{Context, Result};
 use matrix_sdk::{Client, authentication::matrix::MatrixSession};
@@ -37,13 +40,11 @@ pub fn load() -> Option<Saved> {
 pub fn save(saved: &Saved) -> Result<()> {
     fs::create_dir_all(data_dir())?;
     let tmp = data_dir().join("session.json.tmp");
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .context("open session file")?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600); // the file holds the access token
+    let mut f = opts.open(&tmp).context("open session file")?;
     f.write_all(&serde_json::to_vec_pretty(saved)?)?;
     f.sync_all()?;
     fs::rename(tmp, session_file())?;

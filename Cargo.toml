@@ -22,5 +22,13 @@ futures-util = "0.3"
 sha2 = "0.10"
 cpal = "0.18"
 parking_lot = "0.12"
+notify-rust = "4"
 matrix-sdk-base = { version = "0.21", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(windows)'.dependencies]
+# No system SQLite on Windows.
+matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-sqlite"] }
+
+[profile.release]
+strip = true

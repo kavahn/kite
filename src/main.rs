@@ -1,4 +1,5 @@
 #![recursion_limit = "256"]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod audio;
 mod backend;
 mod call;
@@ -6,6 +7,7 @@ mod media;
 mod screen;
 mod rtc;
 mod session;
+mod theme;
 mod types;
 mod ui;
 

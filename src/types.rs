@@ -55,9 +55,12 @@ pub struct RoomEntry {
     pub encrypted: bool,
     /// People currently in this room's MatrixRTC call (display names).
     pub in_call: Vec<CallMember>,
+    /// Bridged network (from `m.bridge` / `uk.half-shot.bridge` state), e.g. "Discord".
+    pub bridge: Option<String>,
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct CallMember {
     pub user_id: String,
     pub device_id: String,

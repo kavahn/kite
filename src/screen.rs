@@ -28,7 +28,7 @@ use tracing::{info, warn};
 
 use crate::media::{Media, VideoTile};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Resolution {
     Native,
     P1440,
@@ -56,7 +56,7 @@ impl Resolution {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Codec {
     H264,
     Vp9,
@@ -92,7 +92,8 @@ impl Codec {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ShareSettings {
     pub resolution: Resolution,
     pub fps: u32,
@@ -218,7 +219,11 @@ fn capture_thread(
     media: Arc<Media>,
     own_identity: String,
 ) {
-    let kind = if cfg!(target_os = "linux") { DesktopCaptureSourceType::Generic } else { DesktopCaptureSourceType::Screen };
+    // Wayland: the portal picker chooses screen/window. Elsewhere: capture the first screen.
+    #[cfg(target_os = "linux")]
+    let kind = DesktopCaptureSourceType::Generic;
+    #[cfg(not(target_os = "linux"))]
+    let kind = DesktopCaptureSourceType::Screen;
     let mut opts = DesktopCapturerOptions::new(kind);
     opts.set_include_cursor(settings.cursor);
     let Some(mut capturer) = DesktopCapturer::new(opts) else {

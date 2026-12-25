@@ -380,6 +380,18 @@ pub async fn room_entries(client: &Client) -> Vec<RoomEntry> {
             }
         }
         let in_call = rtc::active_call_members(&room).await;
+        let mut bridge = None;
+        for ty in ["m.bridge", "uk.half-shot.bridge"] {
+            if bridge.is_some() {
+                break;
+            }
+            if let Ok(evs) = room.get_state_events(StateEventType::from(ty)).await {
+                bridge = evs.iter().filter_map(rtc::raw_state_json).find_map(|v| {
+                    let p = &v["content"]["protocol"];
+                    p["displayname"].as_str().or(p["id"].as_str()).map(String::from)
+                });
+            }
+        }
         out.push(RoomEntry {
             id: room.room_id().to_owned(),
             name,
@@ -388,6 +400,7 @@ pub async fn room_entries(client: &Client) -> Vec<RoomEntry> {
             unread: room.num_unread_messages(),
             encrypted: room.encryption_state().is_encrypted(),
             in_call,
+            bridge,
         });
     }
     out.sort_by_key(|r| r.name.to_lowercase());

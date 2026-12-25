@@ -448,7 +448,12 @@ impl CallManager {
         opts.auto_subscribe = true;
         opts.adaptive_stream = false;
         opts.dynacast = false;
-        opts.encryption = Some(E2eeOptions { encryption_type: EncryptionType::Gcm, key_provider: key_provider.clone() });
+        // Media-only frame encryption, like Element Call. (`opts.encryption` would additionally
+        // encrypt data-channel packets, which Element Call's web client doesn't expect.)
+        #[allow(deprecated)]
+        {
+            opts.e2ee = Some(E2eeOptions { encryption_type: EncryptionType::Gcm, key_provider: key_provider.clone() });
+        }
         let (lk, mut lk_events) = Room::connect(&lk_url, &jwt, opts).await.context("connecting to LiveKit")?;
         let lk = Arc::new(lk);
         let own_identity = lk.local_participant().identity().to_string();

@@ -1,0 +1,194 @@
+//! Minimal black-and-grey dark theme and small drawing helpers. Colour is reserved for signals
+//! (speaking = green, live/danger = red, warnings = amber).
+
+use eframe::egui::{
+    self, Color32, CornerRadius, FontFamily, FontId, Margin, Pos2, Rect, Response, RichText, Sense, Stroke, TextStyle,
+    Ui, Vec2, epaint::CircleShape,
+};
+
+pub const BG_RAIL: Color32 = Color32::from_rgb(0x0a, 0x0a, 0x0a);
+pub const BG_SIDEBAR: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
+pub const BG_MAIN: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1a);
+pub const BG_PANEL: Color32 = Color32::from_rgb(0x10, 0x10, 0x10);
+pub const BG_INPUT: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
+pub const BG_HOVER: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
+pub const BG_SELECTED: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x2e);
+pub const BG_STAGE: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
+/// Neutral accent for primary buttons / selection.
+pub const ACCENT: Color32 = Color32::from_rgb(0x3c, 0x3c, 0x3c);
+pub const ACCENT_STRONG: Color32 = Color32::from_rgb(0xe6, 0xe6, 0xe6);
+pub const GREEN: Color32 = Color32::from_rgb(0x3e, 0xc7, 0x6f);
+pub const RED: Color32 = Color32::from_rgb(0xe0, 0x4a, 0x4a);
+pub const YELLOW: Color32 = Color32::from_rgb(0xd9, 0xa4, 0x3a);
+pub const TEXT: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd4);
+pub const TEXT_STRONG: Color32 = Color32::from_rgb(0xf5, 0xf5, 0xf5);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8f, 0x8f, 0x8f);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x5e, 0x5e, 0x5e);
+
+pub fn apply(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    let mut style = (*ctx.global_style()).clone();
+    style.text_styles = [
+        (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
+        (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
+        (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
+        (TextStyle::Heading, FontId::new(19.0, FontFamily::Proportional)),
+        (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
+    ]
+    .into();
+    style.spacing.item_spacing = Vec2::new(8.0, 6.0);
+    style.spacing.button_padding = Vec2::new(12.0, 6.0);
+    style.spacing.interact_size.y = 28.0;
+    style.spacing.slider_width = 180.0;
+    style.spacing.scroll.floating = true;
+    style.spacing.scroll.bar_width = 8.0;
+
+    let v = &mut style.visuals;
+    v.dark_mode = true;
+    v.panel_fill = BG_MAIN;
+    v.window_fill = BG_SIDEBAR;
+    v.window_stroke = Stroke::new(1.0, BG_RAIL);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(8);
+    v.extreme_bg_color = BG_PANEL;
+    v.faint_bg_color = BG_HOVER;
+    v.hyperlink_color = Color32::from_rgb(0xbf, 0xbf, 0xbf);
+    v.selection.bg_fill = Color32::from_rgb(0x55, 0x55, 0x55);
+    v.selection.stroke = Stroke::new(1.0, TEXT_STRONG);
+    v.override_text_color = Some(TEXT);
+    v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Circle;
+
+    let r = CornerRadius::same(6);
+    v.widgets.noninteractive.bg_fill = BG_SIDEBAR;
+    v.widgets.noninteractive.weak_bg_fill = BG_SIDEBAR;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2a, 0x2a));
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    v.widgets.noninteractive.corner_radius = r;
+    v.widgets.inactive.bg_fill = BG_INPUT;
+    v.widgets.inactive.weak_bg_fill = BG_INPUT;
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+    v.widgets.inactive.corner_radius = r;
+    v.widgets.hovered.bg_fill = Color32::from_rgb(0x30, 0x30, 0x30);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x30, 0x30, 0x30);
+    v.widgets.hovered.bg_stroke = Stroke::NONE;
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_STRONG);
+    v.widgets.hovered.corner_radius = r;
+    v.widgets.active.bg_fill = Color32::from_rgb(0x3a, 0x3a, 0x3a);
+    v.widgets.active.weak_bg_fill = Color32::from_rgb(0x3a, 0x3a, 0x3a);
+    v.widgets.active.bg_stroke = Stroke::NONE;
+    v.widgets.active.fg_stroke = Stroke::new(1.0, TEXT_STRONG);
+    v.widgets.active.corner_radius = r;
+    v.widgets.open = v.widgets.active;
+    ctx.set_global_style(style);
+}
+
+pub fn panel_frame(fill: Color32, margin: i8) -> egui::Frame {
+    egui::Frame::new().fill(fill).inner_margin(Margin::same(margin))
+}
+
+/// Deterministic avatar color per user.
+/// Deterministic avatar shade per user (greys only).
+pub fn user_color(user: &str) -> Color32 {
+    const P: [u8; 6] = [0x3a, 0x45, 0x50, 0x5c, 0x68, 0x74];
+    let h = user.bytes().fold(5381u32, |a, b| a.wrapping_mul(33) ^ b as u32);
+    let g = P[(h as usize) % P.len()];
+    Color32::from_rgb(g, g, g)
+}
+
+pub fn initials(name: &str) -> String {
+    let n = name.trim_start_matches(['@', '#', '!']);
+    let mut it = n.split(|c: char| c.is_whitespace() || c == '-' || c == '_').filter(|w| !w.is_empty());
+    let a = it.next().and_then(|w| w.chars().next());
+    let b = it.next().and_then(|w| w.chars().next());
+    match (a, b) {
+        (Some(a), Some(b)) => format!("{}{}", a.to_uppercase(), b.to_uppercase()),
+        (Some(a), None) => a.to_uppercase().to_string(),
+        _ => "?".into(),
+    }
+}
+
+/// Circle avatar with initials; `ring` draws Discord's green "speaking" outline.
+pub fn avatar(ui: &mut Ui, seed: &str, name: &str, size: f32, ring: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    paint_avatar(ui, rect.center(), seed, name, size, ring);
+    resp
+}
+
+pub fn paint_avatar(ui: &Ui, center: Pos2, seed: &str, name: &str, size: f32, ring: bool) {
+    let p = ui.painter();
+    if ring {
+        p.circle_stroke(center, size / 2.0 + 1.5, Stroke::new(2.5, GREEN));
+    }
+    p.add(CircleShape::filled(center, size / 2.0, user_color(seed)));
+    p.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        initials(name),
+        FontId::new(size * 0.4, FontFamily::Proportional),
+        Color32::WHITE,
+    );
+}
+
+/// Round icon button like Discord's bottom-bar controls. `danger` = red background.
+pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str, active: bool, danger: bool) -> Response {
+    let size = Vec2::splat(32.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let bg = if danger {
+        if resp.hovered() { Color32::from_rgb(0xc8, 0x3c, 0x3c) } else { RED }
+    } else if resp.hovered() {
+        BG_SELECTED
+    } else if active {
+        BG_HOVER
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+    let fg = if danger { Color32::WHITE } else if active { RED } else { TEXT_MUTED };
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, FontId::proportional(17.0), fg);
+    resp.on_hover_text(tooltip)
+}
+
+/// Filled pill button (primary actions).
+pub fn pill(ui: &mut Ui, text: &str, fill: Color32) -> Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
+            .fill(fill)
+            .corner_radius(CornerRadius::same(6))
+            .min_size(Vec2::new(0.0, 32.0)),
+    )
+}
+
+/// Selectable chip (used in the Go Live dialog).
+pub fn chip(ui: &mut Ui, selected: bool, text: &str) -> Response {
+    let fill = if selected { ACCENT_STRONG } else { BG_INPUT };
+    let color = if selected { Color32::BLACK } else { TEXT };
+    ui.add(
+        egui::Button::new(RichText::new(text).color(color))
+            .fill(fill)
+            .corner_radius(CornerRadius::same(16))
+            .min_size(Vec2::new(64.0, 30.0)),
+    )
+}
+
+pub fn section_label(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text.to_uppercase()).small().strong().color(TEXT_MUTED));
+}
+
+/// Red "LIVE" badge.
+pub fn live_badge(ui: &mut Ui) {
+    let galley = ui.painter().layout_no_wrap("LIVE".into(), FontId::proportional(10.5), Color32::WHITE);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + Vec2::new(10.0, 4.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(4), RED);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+}
+
+/// Fit a `w×h` image into `area`, keeping the aspect ratio.
+pub fn fit_rect(area: Rect, w: f32, h: f32) -> Rect {
+    if w <= 0.0 || h <= 0.0 {
+        return area;
+    }
+    let scale = (area.width() / w).min(area.height() / h);
+    Rect::from_center_size(area.center(), Vec2::new(w * scale, h * scale))
+}
