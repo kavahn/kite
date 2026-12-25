@@ -1,8 +1,13 @@
 //! Screen share capture and publishing.
 //!
-//! Capture uses libwebrtc's desktop capturer. On Linux/Wayland the "generic" capturer goes
-//! through xdg-desktop-portal + PipeWire, so the compositor's own picker (KDE's dialog) chooses
-//! the screen or window. On Windows/X11 we capture the primary screen directly.
+//! Capture uses libwebrtc's desktop capturer on every platform:
+//! - Windows: Windows Graphics Capture / DXGI, macOS: ScreenCaptureKit, Linux X11: XComposite/XDamage.
+//!   There the app lists screens and windows itself (with thumbnails) and the user picks in the
+//!   Go Live dialog.
+//! - Linux Wayland: apps may not enumerate other windows, so the "generic" capturer goes through
+//!   xdg-desktop-portal + PipeWire and the compositor's own dialog (KDE/GNOME) does the picking.
+//!   The portal's D-Bus replies are delivered on a GLib main loop, which livekit's
+//!   `glib-main-loop` feature runs for us (without it the dialog never appears).
 
 use std::{
     sync::{
@@ -18,7 +23,7 @@ use livekit::{
     options::{TrackPublishOptions, VideoCodec, VideoEncoding},
     prelude::*,
     webrtc::{
-        desktop_capturer::{CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions},
+        desktop_capturer::{CaptureError, CaptureSource, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions},
         native::yuv_helper,
         video_frame::{I420Buffer, VideoFrame, VideoRotation},
         video_source::{RtcVideoSource, VideoResolution, native::NativeVideoSource},
@@ -122,6 +127,115 @@ pub fn vaapi_likely() -> bool {
     cfg!(target_os = "linux") && std::path::Path::new("/dev/dri/renderD128").exists()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SourceKind {
+    Screen,
+    Window,
+}
+
+impl SourceKind {
+    fn lk(self) -> DesktopCaptureSourceType {
+        match self {
+            Self::Screen => DesktopCaptureSourceType::Screen,
+            Self::Window => DesktopCaptureSourceType::Window,
+        }
+    }
+}
+
+/// A screen or window chosen in the app's own picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceChoice {
+    pub kind: SourceKind,
+    pub id: u64,
+    pub title: String,
+}
+
+/// One entry of the picker, with an RGBA thumbnail if one could be grabbed.
+pub struct SourceEntry {
+    pub choice: SourceChoice,
+    pub thumb: Option<(u32, u32, Vec<u8>)>,
+}
+
+/// True when the OS dialog (xdg-desktop-portal) picks the source instead of the app.
+pub fn uses_system_picker() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
+fn capturer_options(kind: DesktopCaptureSourceType, cursor: bool) -> DesktopCapturerOptions {
+    let mut opts = DesktopCapturerOptions::new(kind);
+    opts.set_include_cursor(cursor);
+    // We show our own picker on macOS; don't also pop up the ScreenCaptureKit one.
+    #[cfg(target_os = "macos")]
+    opts.set_sck_system_picker(false);
+    opts
+}
+
+/// Lists screens, then windows, grabbing a small thumbnail of each. Blocking (a few hundred ms per
+/// source at most): run it on a worker thread. Each entry is passed to `push` as soon as it's ready.
+pub fn enumerate_sources(cancel: &AtomicBool, mut push: impl FnMut(SourceEntry)) {
+    for kind in [SourceKind::Screen, SourceKind::Window] {
+        let Some(lister) = DesktopCapturer::new(capturer_options(kind.lk(), false)) else { continue };
+        let list = lister.get_source_list();
+        drop(lister);
+        let mut n = 0;
+        for src in list {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let title = match kind {
+                SourceKind::Screen => format!("Screen {}", n + 1),
+                SourceKind::Window => src.title().trim().to_string(),
+            };
+            if kind == SourceKind::Window && title.is_empty() {
+                continue;
+            }
+            n += 1;
+            if n > 40 {
+                break;
+            }
+            let thumb = grab_thumbnail(kind, &src, 320);
+            push(SourceEntry { choice: SourceChoice { kind, id: src.id(), title }, thumb });
+        }
+    }
+}
+
+fn grab_thumbnail(kind: SourceKind, src: &CaptureSource, max_w: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let mut capturer = DesktopCapturer::new(capturer_options(kind.lk(), false))?;
+    let slot: Arc<parking_lot::Mutex<Option<I420Buffer>>> = Default::default();
+    let s2 = slot.clone();
+    capturer.start_capture(Some(src.clone()), move |res| {
+        if let Ok(frame) = res {
+            let (w, h) = (frame.width() as u32, frame.height() as u32);
+            if w < 2 || h < 2 {
+                return;
+            }
+            let mut i420 = I420Buffer::new(w, h);
+            let (sy, su, sv) = i420.strides();
+            let (y, u, v) = i420.data_mut();
+            yuv_helper::argb_to_i420(frame.data(), frame.stride(), y, sy, u, su, v, sv, w as i32, h as i32);
+            *s2.lock() = Some(i420);
+        }
+    });
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(800) {
+        capturer.capture_frame();
+        if slot.lock().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let mut i420 = slot.lock().take()?;
+    let (w, h) = (i420.width(), i420.height());
+    let tw = (w.min(max_w)) & !1;
+    let th = ((h as u64 * tw as u64 / w as u64) as u32 & !1).max(2);
+    let small = i420.scale(tw as i32, th as i32);
+    let mut rgba = vec![0u8; (tw * th * 4) as usize];
+    let (sy, su, sv) = small.strides();
+    let (y, u, v) = small.data();
+    yuv_helper::i420_to_abgr(y, sy, u, su, v, sv, &mut rgba, tw * 4, tw as i32, th as i32);
+    Some((tw, th, rgba))
+}
+
 pub struct ScreenShare {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -155,7 +269,13 @@ fn scaled_size(w: u32, h: u32, res: Resolution) -> (u32, u32) {
 
 /// Opens the capturer (shows the portal picker on Wayland), publishes the track and starts the
 /// capture loop.
-pub async fn start(room: &Room, settings: ShareSettings, media: Arc<Media>, own_identity: String) -> Result<ScreenShare> {
+pub async fn start(
+    room: &Room,
+    settings: ShareSettings,
+    choice: Option<SourceChoice>,
+    media: Arc<Media>,
+    own_identity: String,
+) -> Result<ScreenShare> {
     let stop = Arc::new(AtomicBool::new(false));
     let (dims_tx, dims_rx) = tokio::sync::oneshot::channel::<Result<(u32, u32)>>();
     let (src_tx, src_rx) = std::sync::mpsc::channel::<Option<NativeVideoSource>>();
@@ -163,7 +283,7 @@ pub async fn start(room: &Room, settings: ShareSettings, media: Arc<Media>, own_
     let set = settings.clone();
     let thread = std::thread::Builder::new()
         .name("screen-capture".into())
-        .spawn(move || capture_thread(set, st, dims_tx, src_rx, media, own_identity))?;
+        .spawn(move || capture_thread(set, choice, st, dims_tx, src_rx, media, own_identity))?;
 
     // Wait for the user to pick a source and for the first frame.
     let (w, h) = match dims_rx.await {
@@ -213,29 +333,46 @@ pub async fn start(room: &Room, settings: ShareSettings, media: Arc<Media>, own_
 
 fn capture_thread(
     settings: ShareSettings,
+    choice: Option<SourceChoice>,
     stop: Arc<AtomicBool>,
     dims_tx: tokio::sync::oneshot::Sender<Result<(u32, u32)>>,
     src_rx: std::sync::mpsc::Receiver<Option<NativeVideoSource>>,
     media: Arc<Media>,
     own_identity: String,
 ) {
-    // Wayland: the portal picker chooses screen/window. Elsewhere: capture the first screen.
-    #[cfg(target_os = "linux")]
-    let kind = DesktopCaptureSourceType::Generic;
-    #[cfg(not(target_os = "linux"))]
-    let kind = DesktopCaptureSourceType::Screen;
-    let mut opts = DesktopCapturerOptions::new(kind);
-    opts.set_include_cursor(settings.cursor);
-    let Some(mut capturer) = DesktopCapturer::new(opts) else {
-        let _ = dims_tx.send(Err(anyhow!("could not create a screen capturer (is xdg-desktop-portal running?)")));
+    // App picker: capture exactly the chosen screen/window. Wayland: the portal dialog picks.
+    let kind = match &choice {
+        Some(c) => c.kind.lk(),
+        #[cfg(target_os = "linux")]
+        None if uses_system_picker() => DesktopCaptureSourceType::Generic,
+        None => DesktopCaptureSourceType::Screen,
+    };
+    let Some(mut capturer) = DesktopCapturer::new(capturer_options(kind, settings.cursor)) else {
+        let why = if uses_system_picker() {
+            "could not start screen capture (is xdg-desktop-portal running, with a KDE/GNOME backend?)"
+        } else {
+            "could not create a screen capturer on this system"
+        };
+        let _ = dims_tx.send(Err(anyhow!(why)));
         return;
+    };
+    let source = match &choice {
+        Some(c) => match capturer.get_source_list().into_iter().find(|s| s.id() == c.id) {
+            Some(s) => Some(s),
+            None => {
+                let _ = dims_tx.send(Err(anyhow!("\"{}\" is no longer available", c.title)));
+                return;
+            }
+        },
+        // Fallback with no picker and no portal: first screen.
+        None if !uses_system_picker() => capturer.get_source_list().into_iter().next(),
+        None => None,
     };
 
     // Latest frame from the callback, converted to I420.
     let latest: Arc<parking_lot::Mutex<Option<(u32, u32, Vec<u8>, u32)>>> = Default::default();
     let failed = Arc::new(AtomicBool::new(false));
     let (l2, f2) = (latest.clone(), failed.clone());
-    let source = if cfg!(target_os = "linux") { None } else { capturer.get_source_list().into_iter().next() };
     capturer.start_capture(source, move |res| match res {
         Ok(frame) => {
             let (w, h, stride) = (frame.width() as u32, frame.height() as u32, frame.stride());
@@ -266,7 +403,14 @@ fn capture_thread(
         std::thread::sleep(Duration::from_millis(30));
     };
     let Some((w, h)) = dims else {
-        let _ = dims_tx.send(Err(anyhow!("screen capture was cancelled or failed")));
+        let msg = if stop.load(Ordering::Relaxed) {
+            "cancelled"
+        } else if failed.load(Ordering::Relaxed) {
+            "the capture was cancelled or refused"
+        } else {
+            "no picture arrived within 2 minutes"
+        };
+        let _ = dims_tx.send(Err(anyhow!(msg)));
         return;
     };
     let _ = dims_tx.send(Ok((w, h)));

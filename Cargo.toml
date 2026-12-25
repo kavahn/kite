@@ -33,3 +33,7 @@ matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-
 
 [profile.release]
 strip = true
+
+# On Wayland the screen-share portal answers over D-Bus, which needs a running GLib main loop.
+[target.'cfg(target_os = "linux")'.dependencies]
+livekit = { version = "0.15", features = ["rustls-tls-native-roots", "glib-main-loop"] }

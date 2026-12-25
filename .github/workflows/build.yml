@@ -9,7 +9,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
@@ -19,16 +19,36 @@ jobs:
           name: matrix-client-windows-x64
           path: target/release/matrix-client.exe
 
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: matrix-client-macos-arm64
+          path: target/release/matrix-client
+
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: System libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y libglib2.0-dev libva-dev libdrm-dev libgbm-dev libasound2-dev \
             libx11-dev libxext-dev libxfixes-dev libxdamage-dev libxrandr-dev libxcomposite-dev \
-            libxkbcommon-dev libwayland-dev libsqlite3-dev libdbus-1-dev pkg-config clang
+            libxkbcommon-dev libwayland-dev libsqlite3-dev libdbus-1-dev pkg-config
+      # libwebrtc's bundled libc++ needs clang >= 21; Ubuntu 24.04 ships 18.
+      - name: Clang 21
+        run: |
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash /tmp/llvm.sh 21
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build

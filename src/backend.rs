@@ -154,8 +154,8 @@ pub async fn run(mut rx: mpsc::UnboundedReceiver<Cmd>, ev: EvSender, media: Arc<
             Cmd::SetMuted(m) => {
                 tokio::spawn(async move { calls.set_muted(m).await });
             }
-            Cmd::StartScreenShare(settings) => {
-                tokio::spawn(async move { calls.start_screen_share(settings).await });
+            Cmd::StartScreenShare(settings, choice) => {
+                tokio::spawn(async move { calls.start_screen_share(settings, choice).await });
             }
             Cmd::StopScreenShare => {
                 tokio::spawn(async move { calls.stop_screen_share().await });

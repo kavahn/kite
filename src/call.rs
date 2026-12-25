@@ -127,6 +127,8 @@ pub struct CallManager {
     /// Keys received recently, kept so keys that race our own join aren't lost.
     keys: Arc<parking_lot::Mutex<Vec<ReceivedKey>>>,
     ui: Arc<parking_lot::Mutex<CallUi>>,
+    /// A screen share is being set up (picker open / waiting for the first frame).
+    share_starting: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Minimal client for the endpoints matrix-sdk doesn't wrap.
@@ -235,6 +237,7 @@ impl CallManager {
             active: Arc::new(Mutex::new(None)),
             keys: Default::default(),
             ui: Default::default(),
+            share_starting: Default::default(),
         }
     }
 
@@ -802,7 +805,7 @@ impl CallManager {
         self.publish_participants(a);
     }
 
-    pub async fn start_screen_share(&self, settings: ShareSettings) {
+    pub async fn start_screen_share(&self, settings: ShareSettings, choice: Option<screen::SourceChoice>) {
         let (lk, identity) = {
             let g = self.active.lock().await;
             let Some(a) = g.as_ref() else { return };
@@ -811,8 +814,18 @@ impl CallManager {
             }
             (a.lk.clone(), a.own_identity.clone())
         };
-        self.push_ui(|ui| ui.detail = "Pick a screen or window in the system dialog…".into());
-        match screen::start(&lk, settings, self.media.clone(), identity).await {
+        let detail = match &choice {
+            Some(c) => format!("Starting stream of {}…", c.title),
+            None => "Pick a screen or window in the system dialog…".to_string(),
+        };
+        use std::sync::atomic::Ordering;
+        if self.share_starting.swap(true, Ordering::SeqCst) {
+            return; // already opening one
+        }
+        self.push_ui(|ui| ui.detail = detail);
+        let result = screen::start(&lk, settings, choice, self.media.clone(), identity).await;
+        self.share_starting.store(false, Ordering::SeqCst);
+        match result {
             Ok(share) => {
                 let mut g = self.active.lock().await;
                 match g.as_mut() {

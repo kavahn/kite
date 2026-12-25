@@ -5,7 +5,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use eframe::egui::{
@@ -19,10 +22,44 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::{
     icons::Icon,
     media::{Media, gain_key},
-    screen::{Codec, Resolution, ShareSettings},
+    screen::{self as screen_mod, Codec, Resolution, ShareSettings, SourceChoice, SourceEntry, SourceKind},
     theme::{self, *},
     types::{CallParticipant, CallPhase, CallUi, Cmd, Ev, Msg, MsgKind, RoomEntry, RoomKind},
 };
+
+/// Background enumeration of screens/windows with thumbnails for the Go Live dialog.
+struct Picker {
+    entries: Arc<parking_lot::Mutex<Vec<SourceEntry>>>,
+    done: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    tab: SourceKind,
+    selected: Option<SourceChoice>,
+    textures: HashMap<(SourceKind, u64), TextureHandle>,
+}
+
+impl Picker {
+    fn start(ctx: &egui::Context, tab: SourceKind, selected: Option<SourceChoice>) -> Self {
+        let entries: Arc<parking_lot::Mutex<Vec<SourceEntry>>> = Default::default();
+        let done = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (e, d, c, ctx) = (entries.clone(), done.clone(), cancel.clone(), ctx.clone());
+        let _ = std::thread::Builder::new().name("source-picker".into()).spawn(move || {
+            screen_mod::enumerate_sources(&c, |entry| {
+                e.lock().push(entry);
+                ctx.request_repaint();
+            });
+            d.store(true, Ordering::Relaxed);
+            ctx.request_repaint();
+        });
+        Self { entries, done, cancel, tab, selected, textures: HashMap::new() }
+    }
+}
+
+impl Drop for Picker {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
 
 pub const DEFAULT_HOMESERVER: &str = "talk.kavahn.com";
 
@@ -122,6 +159,8 @@ pub struct App {
     theater: bool,
 
     go_live_open: bool,
+    /// App-side screen/window picker (not used when the OS portal picks).
+    picker: Option<Picker>,
     settings_open: bool,
     prefs: Prefs,
     window_focused: bool,
@@ -166,6 +205,7 @@ impl App {
             call_chat: false,
             theater: false,
             go_live_open: false,
+            picker: None,
             settings_open: false,
             prefs,
             window_focused: true,
@@ -1207,16 +1247,30 @@ impl App {
         }
         let mut open = true;
         let mut go = false;
+        let system_picker = screen_mod::uses_system_picker();
+        if !system_picker && self.picker.is_none() {
+            self.picker = Some(Picker::start(ctx, SourceKind::Screen, None));
+        }
+        let mut refresh = false;
+        let width = if system_picker { 440.0 } else { 640.0 };
         egui::Window::new(RichText::new("Share screen").strong().size(17.0))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(440.0, 0.0))
+            .fixed_size(Vec2::new(width, 0.0))
             .frame(egui::Frame::window(&ctx.global_style()).inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
+                match self.picker.as_mut() {
+                    Some(picker) => refresh = source_picker_ui(ui, picker),
+                    None => {
+                        ui.label(
+                            RichText::new("Your desktop will ask which screen or window to share after you press Go live.")
+                                .color(TEXT_MUTED),
+                        );
+                    }
+                }
                 let s = &mut self.prefs.share;
-                ui.label(RichText::new("You'll choose the screen or window in the system dialog next.").color(TEXT_MUTED));
                 ui.add_space(12.0);
                 theme::section_label(ui, "Resolution");
                 ui.horizontal(|ui| {
@@ -1257,21 +1311,32 @@ impl App {
                 ui.add_space(4.0);
                 ui.label(RichText::new("Single layer (no simulcast): viewers get exactly these settings.").small().color(TEXT_FAINT));
                 ui.add_space(14.0);
+                let ready = self.picker.as_ref().is_none_or(|p| p.selected.is_some());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let b = egui::Button::new(RichText::new("Go live").color(Color32::BLACK).strong())
                         .fill(ACCENT_STRONG)
                         .min_size(Vec2::new(110.0, 32.0));
-                    if ui.add(b).clicked() {
+                    if ui.add_enabled(ready, b).on_disabled_hover_text("Pick a screen or window first").clicked() {
                         go = true;
+                    }
+                    if let Some(sel) = self.picker.as_ref().and_then(|p| p.selected.as_ref()) {
+                        ui.label(RichText::new(&sel.title).color(TEXT_MUTED));
                     }
                 });
             });
+        if refresh {
+            let (tab, sel) = self.picker.as_ref().map(|p| (p.tab, p.selected.clone())).unwrap_or((SourceKind::Screen, None));
+            self.picker = Some(Picker::start(ctx, tab, sel));
+        }
         if go {
-            self.send(Cmd::StartScreenShare(self.prefs.share.clone()));
+            let choice = self.picker.as_ref().and_then(|p| p.selected.clone());
+            self.send(Cmd::StartScreenShare(self.prefs.share.clone(), choice));
             self.go_live_open = false;
+            self.picker = None;
             self.save_prefs();
         } else if !open {
             self.go_live_open = false;
+            self.picker = None;
             self.save_prefs();
         }
     }
@@ -1483,4 +1548,111 @@ fn fmt_time(ts_ms: u64) -> String {
         }
         None => String::new(),
     }
+}
+
+/// Screens/Windows tabs with thumbnail cards. Returns true when the user asked to refresh.
+fn source_picker_ui(ui: &mut egui::Ui, picker: &mut Picker) -> bool {
+    // Upload any new thumbnails.
+    {
+        let mut entries = picker.entries.lock();
+        for e in entries.iter_mut() {
+            if let Some((w, h, rgba)) = e.thumb.take() {
+                let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                let tex = ui.ctx().load_texture(format!("src-{:?}-{}", e.choice.kind, e.choice.id), img, TextureOptions::LINEAR);
+                picker.textures.insert((e.choice.kind, e.choice.id), tex);
+            }
+        }
+        // Default to the first screen.
+        if picker.selected.is_none() {
+            picker.selected = entries.iter().find(|e| e.choice.kind == SourceKind::Screen).map(|e| e.choice.clone());
+        }
+    }
+    let done = picker.done.load(Ordering::Relaxed);
+    let items: Vec<SourceChoice> =
+        picker.entries.lock().iter().filter(|e| e.choice.kind == picker.tab).map(|e| e.choice.clone()).collect();
+
+    let mut refresh = false;
+    ui.horizontal(|ui| {
+        for (kind, label) in [(SourceKind::Screen, "Screens"), (SourceKind::Window, "Windows")] {
+            if theme::chip(ui, picker.tab == kind, label).clicked() {
+                picker.tab = kind;
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if done {
+                if ui.small_button("Refresh").on_hover_text("Look for screens and windows again").clicked() {
+                    refresh = true;
+                }
+            } else {
+                ui.spinner();
+            }
+        });
+    });
+    ui.add_space(8.0);
+
+    let (card_w, thumb_h, title_h) = (192.0, 108.0, 24.0);
+    egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+        if items.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                let msg = if !done {
+                    "Looking for screens and windows…"
+                } else if cfg!(target_os = "macos") {
+                    "Nothing found. Allow Screen Recording for matrix-client in System Settings → Privacy & Security, then Refresh."
+                } else if picker.tab == SourceKind::Window {
+                    "No windows found."
+                } else {
+                    "No screens found."
+                };
+                ui.label(RichText::new(msg).color(TEXT_MUTED));
+            });
+            ui.add_space(30.0);
+            return;
+        }
+        for row in items.chunks(3) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                for choice in row {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, thumb_h + title_h), Sense::click());
+                    let selected = picker.selected.as_ref() == Some(choice);
+                    let p = ui.painter();
+                    p.rect_filled(rect, CornerRadius::same(6), if resp.hovered() { BG_HOVER } else { BG_INPUT });
+                    let thumb_area = Rect::from_min_size(rect.min, Vec2::new(card_w, thumb_h)).shrink(4.0);
+                    match picker.textures.get(&(choice.kind, choice.id)) {
+                        Some(tex) => {
+                            let [w, h] = tex.resolution();
+                            let img = theme::fit_rect(thumb_area, w as f32, h as f32);
+                            p.rect_filled(thumb_area, CornerRadius::same(4), Color32::BLACK);
+                            p.image(tex.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        None => {
+                            p.rect_filled(thumb_area, CornerRadius::same(4), BG_PANEL);
+                            let icon = if choice.kind == SourceKind::Screen { Icon::Screen } else { Icon::Chat };
+                            crate::icons::paint(p, crate::icons::square(thumb_area.center(), 28.0), icon, TEXT_FAINT);
+                        }
+                    }
+                    let title: String = if choice.title.chars().count() > 26 {
+                        choice.title.chars().take(25).collect::<String>() + "…"
+                    } else {
+                        choice.title.clone()
+                    };
+                    p.text(
+                        Pos2::new(rect.left() + 8.0, rect.bottom() - title_h / 2.0),
+                        egui::Align2::LEFT_CENTER,
+                        title,
+                        egui::FontId::proportional(12.5),
+                        if selected { TEXT_STRONG } else { TEXT_MUTED },
+                    );
+                    if selected {
+                        p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(2.0, ACCENT_STRONG), egui::StrokeKind::Inside);
+                    }
+                    if resp.on_hover_text(&choice.title).clicked() {
+                        picker.selected = Some(choice.clone());
+                    }
+                }
+            });
+            ui.add_space(10.0);
+        }
+    });
+    refresh
 }

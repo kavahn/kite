@@ -17,7 +17,8 @@ pub enum Cmd {
     JoinCall(OwnedRoomId),
     LeaveCall,
     SetMuted(bool),
-    StartScreenShare(crate::screen::ShareSettings),
+    /// `None` source = let the OS dialog pick (Wayland portal).
+    StartScreenShare(crate::screen::ShareSettings, Option<crate::screen::SourceChoice>),
     StopScreenShare,
     /// Stop or resume receiving someone's video. `screen` = their screen share (and its audio),
     /// otherwise their camera. Stopped streams are unsubscribed, so they cost no bandwidth.
