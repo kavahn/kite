@@ -59,9 +59,9 @@ struct State {
     sync_task: Option<tokio::task::JoinHandle<()>>,
 }
 
-pub async fn run(mut rx: mpsc::UnboundedReceiver<Cmd>, ev: EvSender) {
+pub async fn run(mut rx: mpsc::UnboundedReceiver<Cmd>, ev: EvSender, media: Arc<crate::media::Media>) {
     let state = Arc::new(Mutex::new(State { client: None, back_tokens: HashMap::new(), sync_task: None }));
-    let calls = CallManager::new(ev.clone());
+    let calls = CallManager::new(ev.clone(), media);
 
     // Try to restore a previous session.
     match session::load() {
@@ -154,8 +154,8 @@ pub async fn run(mut rx: mpsc::UnboundedReceiver<Cmd>, ev: EvSender) {
             Cmd::SetMuted(m) => {
                 tokio::spawn(async move { calls.set_muted(m).await });
             }
-            Cmd::StartScreenShare => {
-                tokio::spawn(async move { calls.start_screen_share().await });
+            Cmd::StartScreenShare(settings) => {
+                tokio::spawn(async move { calls.start_screen_share(settings).await });
             }
             Cmd::StopScreenShare => {
                 tokio::spawn(async move { calls.stop_screen_share().await });
@@ -211,14 +211,14 @@ async fn start(state: &Arc<Mutex<State>>, client: Client, ev: &EvSender, calls: 
         ev2.status("Syncing…");
         let first = std::sync::atomic::AtomicBool::new(true);
         let res = c2
-            .sync_with_callback(SyncSettings::default(), |_resp| {
+            .sync_with_callback(SyncSettings::default(), |resp| {
                 let ev = ev2.clone();
                 let c = c2.clone();
                 let calls = calls2.clone();
                 let was_first = first.swap(false, std::sync::atomic::Ordering::Relaxed);
                 async move {
                     ev.send(Ev::Rooms(room_entries(&c).await));
-                    calls.on_sync(&c).await;
+                    calls.on_sync(&c, &resp.to_device).await;
                     if was_first {
                         ev.status("Synced");
                         report_verified(&c, &ev).await;

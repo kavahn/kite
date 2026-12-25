@@ -20,4 +20,7 @@ rand = "0.9"
 base64 = "0.22"
 futures-util = "0.3"
 sha2 = "0.10"
+cpal = "0.18"
+parking_lot = "0.12"
+matrix-sdk-base = { version = "0.21", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

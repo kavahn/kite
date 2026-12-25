@@ -48,7 +48,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cmd: UnboundedSender<Cmd>, ev: std::sync::mpsc::Receiver<Ev>) -> Self {
+    pub fn new(_cc: &eframe::CreationContext, cmd: UnboundedSender<Cmd>, ev: std::sync::mpsc::Receiver<Ev>, _media: std::sync::Arc<crate::media::Media>) -> Self {
         Self {
             cmd,
             ev,
@@ -320,7 +320,7 @@ impl App {
                     .add_enabled(self.call.phase == CallPhase::Connected, egui::Button::new("🖥 Share screen"))
                     .clicked()
                 {
-                    self.send(Cmd::StartScreenShare);
+                    self.send(Cmd::StartScreenShare(Default::default()));
                 }
                 if ui.button(RichText::new("📞 Leave").color(Color32::LIGHT_RED)).clicked() {
                     self.send(Cmd::LeaveCall);
@@ -346,9 +346,9 @@ impl App {
             }
             if !self.call.participants.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    for (name, speaking, sharing) in &self.call.participants {
-                        let mut t = RichText::new(format!("{}{}", name, if *sharing { " 🖥" } else { "" }));
-                        if *speaking {
+                    for p in &self.call.participants {
+                        let mut t = RichText::new(format!("{}{}", p.name, if p.sharing { " 🖥" } else { "" }));
+                        if p.speaking {
                             t = t.color(Color32::LIGHT_GREEN).strong();
                         }
                         ui.label(t);

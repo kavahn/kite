@@ -17,7 +17,7 @@ pub enum Cmd {
     JoinCall(OwnedRoomId),
     LeaveCall,
     SetMuted(bool),
-    StartScreenShare,
+    StartScreenShare(crate::screen::ShareSettings),
     StopScreenShare,
 }
 
@@ -92,8 +92,19 @@ pub struct CallUi {
     pub muted: bool,
     pub sharing: bool,
     pub detail: String,
-    /// LiveKit participants we can see (display label, speaking, has screen share).
-    pub participants: Vec<(String, bool, bool)>,
+    pub participants: Vec<CallParticipant>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CallParticipant {
+    /// LiveKit identity.
+    pub identity: String,
+    pub name: String,
+    pub speaking: bool,
+    pub muted: bool,
+    pub sharing: bool,
+    pub has_screen_audio: bool,
+    pub is_local: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

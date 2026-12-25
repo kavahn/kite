@@ -1,6 +1,9 @@
 #![recursion_limit = "256"]
+mod audio;
 mod backend;
 mod call;
+mod media;
+mod screen;
 mod rtc;
 mod session;
 mod types;
@@ -31,13 +34,16 @@ fn main() -> eframe::Result<()> {
     };
 
     let handle = rt.handle().clone();
+    let media = media::Media::new();
+    let media_ui = media.clone();
     let result = eframe::run_native(
         "matrix-client",
         options,
         Box::new(move |cc| {
             let ev = backend::EvSender::new(ev_tx, cc.egui_ctx.clone());
-            handle.spawn(backend::run(cmd_rx, ev));
-            Ok(Box::new(ui::App::new(cmd_tx, ev_rx)))
+            let _ = media.ctx.set(cc.egui_ctx.clone());
+            handle.spawn(backend::run(cmd_rx, ev, media));
+            Ok(Box::new(ui::App::new(cc, cmd_tx, ev_rx, media_ui)))
         }),
     );
     // Let in-flight leave requests finish.
