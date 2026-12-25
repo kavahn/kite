@@ -22,6 +22,11 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
+    // Both aws-lc-rs (matrix-sdk) and ring (livekit's websocket) get compiled in,
+    // so rustls can't pick a default and panics on the first TLS connection that
+    // doesn't pass one explicitly. Pin aws-lc-rs process-wide.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = std::sync::mpsc::channel();

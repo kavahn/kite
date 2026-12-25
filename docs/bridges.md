@@ -33,6 +33,9 @@ devices and the bridge.
 The safer alternative is relay mode with a Discord bot account, but then you
 only see the servers you can add the bot to, and no DMs.
 
+**Decision (2026-12-25): use your own Discord account** (`login-qr`), for DMs
+and every server, accepting the small ban risk.
+
 ## Phase 1: server setup [server]
 
 Done one bridge at a time, Discord first. Everything is reversible: removing the
@@ -90,6 +93,5 @@ inside Matrix (matrix-client ↔ Element Call).
 ## Open questions for you
 
 - Which networks besides Discord?
-- Discord: user-account login (full experience, ToS risk) or bot relay (safe, limited)?
 - Is Synapse deployed as a TrueNAS custom app / compose file, and does it use Postgres?
 - OK to start Phase 2 (client only) now, before any server work?

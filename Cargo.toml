@@ -25,6 +25,7 @@ parking_lot = "0.12"
 notify-rust = "4"
 matrix-sdk-base = { version = "0.21", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 
 [target.'cfg(windows)'.dependencies]
 # No system SQLite on Windows.
