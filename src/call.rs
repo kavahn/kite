@@ -13,7 +13,7 @@
 //!    Install keys received the same way for the members' LiveKit identities.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -113,6 +113,10 @@ struct Active {
     names: HashMap<String, String>,
     tasks: Vec<JoinHandle<()>>,
     sources: HashMap<TrackSid, Arc<PlaySource>>,
+    /// Per-track receive tasks, aborted when the track is unsubscribed.
+    track_tasks: HashMap<TrackSid, JoinHandle<()>>,
+    /// (identity, screen?) the user chose to stop watching.
+    stopped: HashSet<(String, bool)>,
 }
 
 #[derive(Clone)]
@@ -358,12 +362,18 @@ impl CallManager {
             muted: a.muted,
             sharing: a.screen.is_some(),
             has_screen_audio: false,
+            has_camera: false,
+            screen_stopped: false,
+            camera_stopped: false,
             is_local: true,
         });
         for (id, p) in a.lk.remote_participants() {
             let pubs = p.track_publications();
             let sharing = pubs.values().any(|t| t.source() == TrackSource::Screenshare);
             let has_screen_audio = pubs.values().any(|t| t.source() == TrackSource::ScreenshareAudio);
+            let has_camera = pubs.values().any(|t| t.source() == TrackSource::Camera);
+            let screen_stopped = a.stopped.contains(&(id.to_string(), true));
+            let camera_stopped = a.stopped.contains(&(id.to_string(), false));
             let muted = pubs.values().find(|t| t.source() == TrackSource::Microphone).is_none_or(|t| t.is_muted());
             let name = a.names.get(id.as_str()).cloned().unwrap_or_else(|| {
                 if p.name().is_empty() { id.to_string() } else { p.name().to_string() }
@@ -375,6 +385,9 @@ impl CallManager {
                 muted,
                 sharing,
                 has_screen_audio,
+                has_camera,
+                screen_stopped,
+                camera_stopped,
                 is_local: false,
             });
         }
@@ -560,6 +573,8 @@ impl CallManager {
             names: HashMap::new(),
             tasks,
             sources: HashMap::new(),
+            track_tasks: HashMap::new(),
+            stopped: HashSet::new(),
         };
         {
             let mut g = self.active.lock().await;
@@ -607,6 +622,13 @@ impl CallManager {
                 let source = publication.source();
                 let mut g = self.active.lock().await;
                 let Some(a) = g.as_mut() else { return true };
+                // auto_subscribe re-subscribes new publications; honour "stop watching".
+                let is_screen_src = matches!(source, TrackSource::Screenshare | TrackSource::ScreenshareAudio);
+                let watchable = is_screen_src || source == TrackSource::Camera;
+                if watchable && a.stopped.contains(&(identity.clone(), is_screen_src)) {
+                    publication.set_subscribed(false);
+                    return false;
+                }
                 let name = a.names.get(&identity).cloned().unwrap_or_else(|| participant.name().to_string());
                 match track {
                     RemoteTrack::Audio(t) => {
@@ -614,7 +636,7 @@ impl CallManager {
                         let ps = a.audio.add_source(gain_key(&identity, screen));
                         a.sources.insert(sid.clone(), ps.clone());
                         let mut stream = NativeAudioStream::new(t.rtc_track(), RATE as i32, 2);
-                        a.tasks.push(tokio::spawn(async move {
+                        a.track_tasks.insert(sid.clone(), tokio::spawn(async move {
                             while let Some(frame) = stream.next().await {
                                 ps.push(&frame.data);
                             }
@@ -626,7 +648,7 @@ impl CallManager {
                         let media = self.media.clone();
                         let key = sid.to_string();
                         let mut stream = NativeVideoStream::new(t.rtc_track());
-                        a.tasks.push(tokio::spawn(async move {
+                        a.track_tasks.insert(sid.clone(), tokio::spawn(async move {
                             let mut generation = 0u64;
                             let mut last = Instant::now();
                             let mut fps = 0.0f32;
@@ -671,6 +693,9 @@ impl CallManager {
                     if let Some(ps) = a.sources.remove(&sid) {
                         a.audio.remove_source(&ps);
                     }
+                    if let Some(t) = a.track_tasks.remove(&sid) {
+                        t.abort();
+                    }
                     self.publish_participants(a);
                 }
                 self.media.tiles.lock().remove(&sid.to_string());
@@ -704,6 +729,9 @@ impl CallManager {
             return;
         };
         self.push_ui(|ui| ui.phase = CallPhase::Leaving);
+        for t in a.track_tasks.values() {
+            t.abort();
+        }
         for t in &a.tasks {
             t.abort();
         }
@@ -745,6 +773,31 @@ impl CallManager {
                     if muted { t.mute() } else { t.unmute() }
                 }
             }
+        }
+        self.publish_participants(a);
+    }
+
+    pub async fn set_watching(&self, identity: String, screen: bool, watching: bool) {
+        let mut g = self.active.lock().await;
+        let Some(a) = g.as_mut() else { return };
+        if watching {
+            a.stopped.remove(&(identity.clone(), screen));
+        } else {
+            a.stopped.insert((identity.clone(), screen));
+        }
+        let sources: &[TrackSource] =
+            if screen { &[TrackSource::Screenshare, TrackSource::ScreenshareAudio] } else { &[TrackSource::Camera] };
+        if let Some(p) = a.lk.remote_participants().get(&ParticipantIdentity(identity.clone())) {
+            for publication in p.track_publications().values() {
+                if sources.contains(&publication.source()) {
+                    publication.set_subscribed(watching);
+                }
+            }
+        }
+        if !watching {
+            // Drop the last frame right away instead of waiting for the unsubscribe round trip.
+            self.media.tiles.lock().retain(|_, t| !(t.participant == identity && t.is_screen == screen && !t.is_local));
+            self.media.repaint();
         }
         self.publish_participants(a);
     }

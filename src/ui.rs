@@ -885,6 +885,10 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Connecting…").size(16.0).color(TEXT_MUTED)));
                 return;
             }
+            // The focused stream went away (stopped watching, or they stopped sharing).
+            if self.focused_tile.as_ref().is_some_and(|k| !self.textures.contains_key(k)) {
+                self.focused_tile = None;
+            }
             match self.focused_tile.clone() {
                 Some(key) => self.focused_view(ui, &key),
                 None => self.grid_view(ui),
@@ -899,6 +903,14 @@ impl App {
         keys.sort_by_key(|k| (!self.textures[*k].is_screen, (*k).clone()));
         for k in keys {
             out.push(TileKind::Video(k.clone()));
+        }
+        for p in &self.call.participants {
+            if p.sharing && p.screen_stopped {
+                out.push(TileKind::Stopped { identity: p.identity.clone(), name: p.name.clone(), screen: true });
+            }
+            if p.has_camera && p.camera_stopped {
+                out.push(TileKind::Stopped { identity: p.identity.clone(), name: p.name.clone(), screen: false });
+            }
         }
         for p in &self.call.participants {
             out.push(TileKind::Person(p.clone()));
@@ -971,12 +983,50 @@ impl App {
                     p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5, TEXT_MUTED), egui::StrokeKind::Inside);
                 }
                 let (participant, is_screen, is_local) = (t.participant.clone(), t.is_screen, t.is_local);
-                if clickable && resp.clicked() {
+                let mut stop = false;
+                if !is_local && ui.rect_contains_pointer(rect) {
+                    // Hover button, top-left: stop receiving this video.
+                    let br = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::new(118.0, 26.0));
+                    let bresp = ui.interact(br, id.with("stop"), Sense::click());
+                    let fill = if bresp.hovered() { Color32::from_black_alpha(230) } else { Color32::from_black_alpha(170) };
+                    p.rect_filled(br, CornerRadius::same(4), fill);
+                    crate::icons::paint(&p, crate::icons::square(br.left_center() + Vec2::new(14.0, 0.0), 12.0), Icon::Close, Color32::WHITE);
+                    p.text(br.left_center() + Vec2::new(26.0, 0.0), egui::Align2::LEFT_CENTER, "Stop watching", egui::FontId::proportional(12.5), Color32::WHITE);
+                    stop = bresp.on_hover_text("Stop receiving this video (saves bandwidth)").clicked();
+                }
+                if !stop && clickable && resp.clicked() {
                     self.focused_tile = Some(key.clone());
                     self.viewer = Viewer::default();
                 }
                 if !is_local {
-                    resp.context_menu(|ui| self.volume_menu(ui, &participant, is_screen));
+                    resp.context_menu(|ui| {
+                        if ui.button(if is_screen { "Stop watching stream" } else { "Turn off video" }).clicked() {
+                            stop = true;
+                            ui.close();
+                        }
+                        ui.separator();
+                        self.volume_menu(ui, &participant, is_screen);
+                    });
+                }
+                if stop {
+                    self.send(Cmd::SetWatching { identity: participant, screen: is_screen, watching: false });
+                }
+            }
+            TileKind::Stopped { identity, name, screen } => {
+                let hovered = resp.hovered();
+                p.rect_filled(rect, CornerRadius::same(8), if hovered { BG_HOVER } else { BG_PANEL });
+                p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, BG_SELECTED), egui::StrokeKind::Inside);
+                let c = rect.center();
+                let icon = if *screen { Icon::Screen } else { Icon::Camera };
+                crate::icons::paint(&p, crate::icons::square(c - Vec2::new(0.0, 26.0), 28.0), icon, TEXT_MUTED);
+                let what = if *screen { format!("{name} is streaming") } else { format!("{name}'s camera") };
+                p.text(c + Vec2::new(0.0, 6.0), egui::Align2::CENTER_CENTER, what, egui::FontId::proportional(13.5), TEXT_STRONG);
+                let br = Rect::from_center_size(c + Vec2::new(0.0, 36.0), Vec2::new(124.0, 28.0));
+                p.rect_filled(br, CornerRadius::same(6), if hovered { ACCENT_STRONG } else { BG_SELECTED });
+                let txt_col = if hovered { Color32::BLACK } else { TEXT_STRONG };
+                p.text(br.center(), egui::Align2::CENTER_CENTER, if *screen { "Watch stream" } else { "Turn on video" }, egui::FontId::proportional(13.0), txt_col);
+                if resp.on_hover_text("Start receiving this video again").clicked() {
+                    self.send(Cmd::SetWatching { identity: identity.clone(), screen: *screen, watching: true });
                 }
             }
             TileKind::Person(part) => {
@@ -1084,6 +1134,16 @@ impl App {
                         ui.horizontal_centered(|ui| {
                             if theme::icon_text_button(ui, Icon::Back, "Grid", Vec2::new(0.0, 26.0), true, None).on_hover_text("Back to everyone (Esc)").clicked() {
                                 self.focused_tile = None;
+                            }
+                            if !is_local {
+                                let txt = if is_screen { "Stop watching" } else { "Turn off video" };
+                                if theme::icon_text_button(ui, Icon::Close, txt, Vec2::new(0.0, 26.0), true, None)
+                                    .on_hover_text("Stop receiving this video (saves bandwidth)")
+                                    .clicked()
+                                {
+                                    self.send(Cmd::SetWatching { identity: participant.clone(), screen: is_screen, watching: false });
+                                    self.focused_tile = None;
+                                }
                             }
                             ui.separator();
                             if theme::icon_button_sized(ui, Icon::Minus, "Zoom out", false, false, 26.0).clicked() {
@@ -1323,6 +1383,8 @@ impl App {
 enum TileKind {
     Video(String),
     Person(CallParticipant),
+    /// A stream the user turned off; click to watch again.
+    Stopped { identity: String, name: String, screen: bool },
 }
 
 impl TileKind {
@@ -1330,6 +1392,7 @@ impl TileKind {
         match self {
             TileKind::Video(k) => k.clone(),
             TileKind::Person(p) => format!("person-{}", p.identity),
+            TileKind::Stopped { identity, screen, .. } => format!("stopped-{identity}-{screen}"),
         }
     }
 }

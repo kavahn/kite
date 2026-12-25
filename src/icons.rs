@@ -17,6 +17,7 @@ pub enum Icon {
     HeadphonesOff,
     Phone,
     Screen,
+    Camera,
     Stop,
     Chat,
     Gear,
@@ -108,6 +109,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             seg((0.0, 0.4), (0.0, 0.72));
             seg((-0.4, 0.75), (0.4, 0.75));
         }
+        Icon::Camera => {
+            p.rect_stroke(urect(-0.85, -0.5, 0.35, 0.5), round(0.12), s, eframe::egui::StrokeKind::Middle);
+            p.add(Shape::convex_polygon(vec![at(0.42, -0.05), at(0.88, -0.42), at(0.88, 0.42), at(0.42, 0.05)], color, Stroke::NONE));
+        }
         Icon::Stop => {
             p.rect_filled(urect(-0.5, -0.5, 0.5, 0.5), round(0.12), color);
         }
@@ -178,9 +183,9 @@ mod tests {
     use super::*;
     use eframe::egui::{self, LayerId, epaint::Primitive};
 
-    const ALL: [Icon; 22] = [
+    const ALL: [Icon; 23] = [
         Icon::Home, Icon::Hash, Icon::Speaker, Icon::SpeakerOff, Icon::Mic, Icon::MicOff, Icon::Headphones,
-        Icon::HeadphonesOff, Icon::Phone, Icon::Screen, Icon::Stop, Icon::Chat, Icon::Gear, Icon::Lock,
+        Icon::HeadphonesOff, Icon::Phone, Icon::Screen, Icon::Camera, Icon::Stop, Icon::Chat, Icon::Gear, Icon::Lock,
         Icon::Check, Icon::Warn, Icon::Fullscreen, Icon::ExitFullscreen, Icon::Back, Icon::Minus, Icon::Plus,
         Icon::Close,
     ];

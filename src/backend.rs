@@ -160,6 +160,9 @@ pub async fn run(mut rx: mpsc::UnboundedReceiver<Cmd>, ev: EvSender, media: Arc<
             Cmd::StopScreenShare => {
                 tokio::spawn(async move { calls.stop_screen_share().await });
             }
+            Cmd::SetWatching { identity, screen, watching } => {
+                tokio::spawn(async move { calls.set_watching(identity, screen, watching).await });
+            }
         }
     }
 }

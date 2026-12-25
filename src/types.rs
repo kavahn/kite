@@ -19,6 +19,9 @@ pub enum Cmd {
     SetMuted(bool),
     StartScreenShare(crate::screen::ShareSettings),
     StopScreenShare,
+    /// Stop or resume receiving someone's video. `screen` = their screen share (and its audio),
+    /// otherwise their camera. Stopped streams are unsubscribed, so they cost no bandwidth.
+    SetWatching { identity: String, screen: bool, watching: bool },
 }
 
 /// Backend → UI.
@@ -107,6 +110,10 @@ pub struct CallParticipant {
     pub muted: bool,
     pub sharing: bool,
     pub has_screen_audio: bool,
+    pub has_camera: bool,
+    /// We chose not to watch their screen share / camera.
+    pub screen_stopped: bool,
+    pub camera_stopped: bool,
     pub is_local: bool,
 }
 
