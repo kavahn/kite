@@ -63,6 +63,23 @@ pub fn is_web_link(url: &str) -> bool {
     l.starts_with("https://") || l.starts_with("http://")
 }
 
+/// A matrix.to room link (opened inside Kite instead of the browser).
+pub fn is_room_link(url: &str) -> bool {
+    let l = url.to_ascii_lowercase();
+    l.starts_with("https://matrix.to/#/!") || l.starts_with("https://matrix.to/#/#") || l.starts_with("https://matrix.to/#/%23")
+}
+
+static CLICKED_ROOM_LINK: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+
+/// A room link clicked in a message since the last call.
+pub fn take_room_link() -> Option<String> {
+    CLICKED_ROOM_LINK.lock().take()
+}
+
+pub fn click_room_link(url: &str) {
+    *CLICKED_ROOM_LINK.lock() = Some(url.to_owned());
+}
+
 fn openable(url: &str) -> bool {
     is_web_link(url) || url.to_ascii_lowercase().starts_with("mailto:")
 }
@@ -297,7 +314,9 @@ fn inline(ui: &mut Ui, runs: &[Run], color: Color32, size: f32, italic: bool, st
                     Some(url) => {
                         let resp = ui.add(egui::Link::new(rt.color(pal().text_strong).underline()));
                         let resp = resp.on_hover_text(url);
-                        if resp.clicked() && openable(url) {
+                        if resp.clicked() && is_room_link(url) {
+                            click_room_link(url);
+                        } else if resp.clicked() && openable(url) {
                             let _ = open::that_detached(url);
                         }
                         resp.context_menu(|ui| {

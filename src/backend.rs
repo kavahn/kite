@@ -129,6 +129,27 @@ pub async fn run(
                     ev.send(Ev::VideoReady { key, result });
                 });
             }
+            Cmd::PrepareModel { key, file } => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    let result = async {
+                        if file.size.is_some_and(|s| s > crate::model3d::MAX_BYTES) {
+                            anyhow::bail!("too big to preview");
+                        }
+                        let path = files::fetch_for_playback(&client, &file, &shared).await?;
+                        let name = file.name.clone();
+                        let model = tokio::task::spawn_blocking(move || {
+                            let bytes = std::fs::read(&path)?;
+                            crate::model3d::load(&name, &bytes)
+                        })
+                        .await??;
+                        anyhow::Ok(std::sync::Arc::new(model))
+                    }
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                    ev.send(Ev::ModelReady { key, result });
+                });
+            }
             Cmd::CreateRoom(spec) => {
                 let Some(client) = client else { continue };
                 tokio::spawn(async move {
@@ -198,6 +219,30 @@ pub async fn run(
                         Ok(()) => ev.send(Ev::Rooms(room_entries(&client).await)),
                         Err(e) => ev.error(format!("Couldn't leave: {e:#}")),
                     }
+                });
+            }
+            Cmd::LinkInfo(room) => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    ev.send(Ev::LinkInfo(crate::rooms::link_info(&client, &room).await.map_err(|e| format!("{e:#}"))));
+                });
+            }
+            Cmd::SetLinkOpen { room, open } => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    if let Err(e) = crate::rooms::set_link_open(&client, &room, open).await {
+                        ev.send(Ev::RoomActionDone(Err(format!("{e:#}"))));
+                    }
+                    // The join rule arrives with the next sync; give it a moment.
+                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    ev.send(Ev::LinkInfo(crate::rooms::link_info(&client, &room).await.map_err(|e| format!("{e:#}"))));
+                });
+            }
+            Cmd::InvitePreview(link) => {
+                let Some(client) = client else { continue };
+                tokio::spawn(async move {
+                    let result = crate::rooms::invite_preview(&client, &link).await.map_err(|e| format!("{e:#}"));
+                    ev.send(Ev::InvitePreview { link, result });
                 });
             }
             Cmd::SearchUsers(term) => {

@@ -12,6 +12,7 @@ pub const FILL: &str = "phosphor-fill";
 #[allow(dead_code)]
 pub enum Icon {
     Home,
+    Cube,
     Hash,
     Speaker,
     SpeakerOff,
@@ -84,6 +85,7 @@ impl Icon {
     pub fn glyph(self) -> &'static str {
         match self {
             Icon::Home => ph::HOUSE,
+            Icon::Cube => ph::CUBE,
             Icon::Hash => ph::HASH,
             Icon::Speaker => ph::SPEAKER_HIGH,
             Icon::SpeakerOff => ph::SPEAKER_SLASH,

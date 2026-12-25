@@ -28,6 +28,10 @@ gh attestation verify Kite-*-setup.exe --repo kavahn/kite
 
 **Chat**
 - Spaces and rooms, direct messages, invites; create, join and leave rooms from the sidebar
+- Invite links for a room or a whole space (right-click it → Share invite link); links in chat
+  show an invite card with a Join button, and joining a space joins its rooms too
+- 3D models (STL, OBJ, PLY, glTF/GLB, 3MF) preview in the chat: drag to turn, open a big viewer
+  to zoom, with the model's dimensions and triangle count
 - Unread counts, typing indicators, read receipts
 - Markdown, replies, edits (↑ edits your last message), deletes, reactions with colour emoji
 - Images inline, videos play in the chat (with seeking and volume), link previews fetched by your server

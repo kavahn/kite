@@ -53,6 +53,7 @@ pub enum Cmd {
     CreateRoom(crate::rooms::NewRoom),
     /// Fetch a video for the in-chat player (`key`: the timeline item id).
     PrepareVideo { key: String, file: Attachment },
+    PrepareModel { key: String, file: Attachment },
     /// Room address, id or matrix.to link.
     JoinRoom(String),
     /// Matrix ID (or bare name on your own server).
@@ -61,6 +62,9 @@ pub enum Cmd {
     AnswerInvite { room: OwnedRoomId, accept: bool },
     LeaveRoom(OwnedRoomId),
     SearchUsers(String),
+    LinkInfo(OwnedRoomId),
+    SetLinkOpen { room: OwnedRoomId, open: bool },
+    InvitePreview(String),
     InstallUpdate(crate::update::UpdateInfo),
     /// Send a command to a bridge bot in our private chat with it (created if needed), then
     /// switch to that chat.
@@ -86,6 +90,9 @@ pub enum Ev {
     Bridges(Vec<crate::bridges::Status>),
     Update(UpdateState),
     UserSearch { term: String, hits: Vec<crate::rooms::UserHit> },
+    LinkInfo(Result<crate::rooms::LinkInfo, String>),
+    InvitePreview { link: String, result: Result<crate::rooms::InvitePreview, String> },
+    ModelReady { key: String, result: Result<std::sync::Arc<crate::model3d::Model>, String> },
     VideoReady { key: String, result: Result<(std::path::PathBuf, crate::video::Probe), String> },
     /// A room action finished (shown in the dialog that started it).
     RoomActionDone(Result<String, String>),

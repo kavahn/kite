@@ -74,6 +74,14 @@ pub async fn create(client: &Client, spec: NewRoom) -> Result<OwnedRoomId> {
             "state_key": "",
             "content": { "algorithm": "m.megolm.v1.aes-sha2" }
         }))?];
+        // In a space: anyone in the space can join, like a channel in a Discord server.
+        if let Some(space) = &spec.space {
+            req.initial_state.push(raw(json!({
+                "type": "m.room.join_rules",
+                "state_key": "",
+                "content": { "join_rule": "restricted", "allow": [{ "type": "m.room_membership", "room_id": space }] }
+            }))?);
+        }
     }
     if spec.kind == NewRoomKind::Voice {
         // Element Call video room: Element and Kite both show it as a voice/video channel.
@@ -95,8 +103,8 @@ pub async fn create(client: &Client, spec: NewRoom) -> Result<OwnedRoomId> {
     Ok(room.room_id().to_owned())
 }
 
-/// Joins by `#alias:server`, `!id:server` or a matrix.to link.
-pub async fn join(client: &Client, input: &str) -> Result<OwnedRoomId> {
+/// Reads `#alias:server`, `!id:server` or a matrix.to link (with its `via` servers).
+pub fn parse_room_link(input: &str) -> Result<(OwnedRoomOrAliasId, Vec<OwnedServerName>)> {
     let mut s = input.trim();
     let mut via: Vec<OwnedServerName> = Vec::new();
     if let Some(rest) = s.strip_prefix("https://matrix.to/#/") {
@@ -119,8 +127,114 @@ pub async fn join(client: &Client, input: &str) -> Result<OwnedRoomId> {
             via.push(server.to_owned());
         }
     }
+    Ok((id, via))
+}
+
+/// Joins by `#alias:server`, `!id:server` or a matrix.to link. Joining a space also joins the
+/// rooms in it that let you in, like joining a Discord server.
+pub async fn join(client: &Client, input: &str) -> Result<OwnedRoomId> {
+    let (id, via) = parse_room_link(input)?;
     let room = client.join_room_by_id_or_alias(&id, &via).await.context("joining")?;
+    if room.is_space() {
+        join_space_rooms(client, &room).await;
+    }
     Ok(room.room_id().to_owned())
+}
+
+async fn join_space_rooms(client: &Client, space: &Room) {
+    use matrix_sdk::ruma::events::StateEventType;
+    let Ok(children) = space.get_state_events(StateEventType::SpaceChild).await else { return };
+    for raw in children {
+        let Some(v) = crate::rtc::raw_state_json(&raw) else { continue };
+        let Some(key) = v["state_key"].as_str() else { continue };
+        let via: Vec<OwnedServerName> = v["content"]["via"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|s| s.as_str().and_then(|s| OwnedServerName::try_from(s).ok())).collect())
+            .unwrap_or_default();
+        if via.is_empty() {
+            continue; // removed from the space
+        }
+        let Ok(id) = OwnedRoomOrAliasId::try_from(key) else { continue };
+        if client.get_room(&OwnedRoomId::try_from(key).unwrap_or_else(|_| space.room_id().to_owned())).is_some_and(|r| r.state() == matrix_sdk::RoomState::Joined) {
+            continue;
+        }
+        if let Err(e) = client.join_room_by_id_or_alias(&id, &via).await {
+            tracing::info!("not joining {key} from the space: {e}");
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LinkInfo {
+    pub link: String,
+    /// Anyone with the link can join (public join rule).
+    pub open: bool,
+    pub is_space: bool,
+    /// You can change who can join.
+    pub can_change: bool,
+}
+
+pub async fn link_info(client: &Client, room_id: &OwnedRoomId) -> Result<LinkInfo> {
+    use matrix_sdk::ruma::events::{StateEventType, room::join_rules::JoinRule};
+    let room = client.get_room(room_id).context("room not found")?;
+    let server = client.user_id().map(|u| u.server_name().to_string()).unwrap_or_default();
+    let target = room.canonical_alias().map(|a| a.to_string()).unwrap_or_else(|| room_id.to_string());
+    let link = format!("https://matrix.to/#/{}?via={server}", target.replace('#', "%23"));
+    let open = matches!(room.join_rule(), Some(JoinRule::Public));
+    let can_change = match room.power_levels().await {
+        Ok(pl) => client.user_id().is_some_and(|me| pl.user_can_send_state(me, StateEventType::RoomJoinRules)),
+        Err(_) => false,
+    };
+    Ok(LinkInfo { link, open, is_space: room.is_space(), can_change })
+}
+
+/// Lets anyone with the link join (or makes it invite only again). For a space, its invite-only
+/// rooms become open to space members, so joining the space brings them along.
+pub async fn set_link_open(client: &Client, room_id: &OwnedRoomId, open: bool) -> Result<()> {
+    use matrix_sdk::ruma::events::StateEventType;
+    let room = client.get_room(room_id).context("room not found")?;
+    let rule = if open { json!({ "join_rule": "public" }) } else { json!({ "join_rule": "invite" }) };
+    room.send_state_event_raw("m.room.join_rules", "", rule).await.context("changing who can join")?;
+    if open && room.is_space() {
+        let children = room.get_state_events(StateEventType::SpaceChild).await.unwrap_or_default();
+        for raw in children {
+            let Some(v) = crate::rtc::raw_state_json(&raw) else { continue };
+            let Some(child) = v["state_key"].as_str().and_then(|k| OwnedRoomId::try_from(k).ok()).and_then(|id| client.get_room(&id)) else {
+                continue;
+            };
+            if matches!(child.join_rule(), Some(matrix_sdk::ruma::events::room::join_rules::JoinRule::Invite)) {
+                let allow = json!({ "join_rule": "restricted", "allow": [{ "type": "m.room_membership", "room_id": room_id }] });
+                if let Err(e) = child.send_state_event_raw("m.room.join_rules", "", allow).await {
+                    tracing::info!("couldn't open {} to space members: {e}", child.room_id());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct InvitePreview {
+    pub name: String,
+    pub topic: Option<String>,
+    pub members: u64,
+    pub is_space: bool,
+    pub joined: bool,
+    pub room: OwnedRoomId,
+}
+
+/// What a room link points at, for the invite card under a message.
+pub async fn invite_preview(client: &Client, link: &str) -> Result<InvitePreview> {
+    let (id, via) = parse_room_link(link)?;
+    let p = client.get_room_preview(&id, via).await.context("looking up the room")?;
+    Ok(InvitePreview {
+        name: p.name.or(p.canonical_alias.map(|a| a.to_string())).unwrap_or_else(|| p.room_id.to_string()),
+        topic: p.topic,
+        members: p.num_joined_members,
+        is_space: p.room_type.is_some_and(|t| t.to_string() == "m.space"),
+        joined: p.state == Some(matrix_sdk::RoomState::Joined),
+        room: p.room_id,
+    })
 }
 
 /// Opens the existing direct chat with someone, or starts an encrypted one.

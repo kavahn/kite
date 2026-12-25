@@ -24,6 +24,9 @@ base64 = "0.22"
 futures-util = "0.3"
 semver = "1"
 flate2 = "1"
+gltf = { version = "1", default-features = false, features = ["import", "utils"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+quick-xml = "0.41"
 tar = "0.4"
 sha2 = "0.10"
 cpal = "0.18"

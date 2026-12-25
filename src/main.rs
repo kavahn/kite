@@ -12,6 +12,7 @@ mod hotkeys;
 mod icons;
 mod markdown;
 mod media;
+mod model3d;
 mod screen;
 mod rooms;
 mod rtc;

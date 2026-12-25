@@ -109,6 +109,7 @@ impl App {
             || self.settings_open
             || self.room_modal_open()
             || self.video_modal_open()
+            || self.model_modal_open()
     }
 
     /// A video too big for one upload, when ffmpeg can shrink it.
@@ -722,7 +723,11 @@ impl App {
                 }
                 if self.prefs.link_previews && !self.shared.previews_off.load(Ordering::Relaxed) {
                     for url in doc.links.iter().take(2) {
-                        self.embed(ui, url);
+                        if markdown::is_room_link(url) {
+                            self.invite_card(ui, url);
+                        } else {
+                            self.embed(ui, url);
+                        }
                     }
                 }
             }
@@ -742,6 +747,12 @@ impl App {
             }
             Body::Audio { file, caption: cap } => {
                 self.file_card(ui, file, Icon::Speaker);
+                caption(self, ui, cap);
+            }
+            Body::File { file, caption: cap } if crate::model3d::is_model(&file.name) => {
+                self.model_message(ui, &it.id, file);
+                ui.add_space(4.0);
+                self.file_card(ui, file, Icon::Cube);
                 caption(self, ui, cap);
             }
             Body::File { file, caption: cap } if file.mime.as_deref().is_some_and(|m| m.starts_with("video/")) => {
@@ -1376,8 +1387,17 @@ mod shot {
                 "join" => room_ui::RoomDialog::Join(String::new()),
                 "dm" => room_ui::RoomDialog::NewDm("ana".into()),
                 "invite" => room_ui::RoomDialog::Invite { room: rid.clone(), name: "general".into(), input: String::new() },
+                "share" => room_ui::RoomDialog::Share { room: rid.clone(), name: "Game Night".into() },
                 _ => room_ui::RoomDialog::Create(crate::rooms::NewRoom { name: "movie night".into(), ..Default::default() }),
             });
+            if d == "share" {
+                app.room_ui.link = Some(Ok(crate::rooms::LinkInfo {
+                    link: "https://matrix.to/#/%23game-night:talk.example?via=talk.example".into(),
+                    open: true,
+                    is_space: true,
+                    can_change: true,
+                }));
+            }
             if d == "dm" {
                 app.room_ui.on_search(
                     "ana".into(),
@@ -1452,6 +1472,25 @@ mod shot {
             Item { big_emoji: true, ..item("10", "@ana:x", "Ana", t0 + 310_000, text("🔥🎉👀")) },
         ];
         items[0].event_id = None;
+        if let Ok(model) = std::env::var("MODEL") {
+            items.retain(|i| ["1", "3", "10"].contains(&i.id.as_str()));
+            let link = "https://matrix.to/#/%23lan-party:example.org?via=example.org";
+            items.push(item("11", "@sam:x", "Sam", t0 + 320_000, Body::File { file: att("bracket.obj", "mxc://x/m", 240_000, 0), caption: None }));
+            items.push(item("12", "@ana:x", "Ana", t0 + 330_000, text(&format!("come join {link}"))));
+            let bytes = std::fs::read(&model).expect("model file");
+            app.on_model_ready("11".into(), crate::model3d::load(&model, &bytes).map(std::sync::Arc::new).map_err(|e| e.to_string()));
+            app.room_ui.invites.insert(
+                link.into(),
+                Some(Ok(crate::rooms::InvitePreview {
+                    name: "LAN Party".into(),
+                    topic: Some("Friday games, voice and screen shares".into()),
+                    members: 14,
+                    is_space: true,
+                    joined: false,
+                    room: OwnedRoomId::try_from("!lan:example.org").unwrap(),
+                })),
+            );
+        }
         app.timelines.insert(rid.clone(), RoomTimeline { items, at_start: true, paginating: false });
         // A decoded image and a link preview, as if fetched.
         let mut img = ColorImage::filled([320, 180], Color32::from_gray(90));

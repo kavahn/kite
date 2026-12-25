@@ -36,6 +36,8 @@ mod settings;
 mod room_ui;
 #[path = "video_ui.rs"]
 mod video_ui;
+#[path = "model_ui.rs"]
+mod model_ui;
 
 /// Background enumeration of screens/windows with thumbnails for the Go Live dialog.
 struct Picker {
@@ -203,6 +205,7 @@ pub struct App {
     go_live_open: bool,
     room_ui: room_ui::RoomUi,
     video: video_ui::VideoUi,
+    models: model_ui::ModelUi,
     update: Option<crate::types::UpdateState>,
     /// "Later" was clicked on the update bar.
     update_hidden: bool,
@@ -282,6 +285,7 @@ impl App {
             go_live_open: false,
             room_ui: Default::default(),
             video: video_ui::VideoUi::new(),
+            models: Default::default(),
             update: None,
             update_hidden: false,
             update_installing: false,
@@ -379,7 +383,15 @@ impl App {
             Ev::Update(u) => self.update = Some(u),
             Ev::UserSearch { term, hits } => self.room_ui.on_search(term, hits),
             Ev::RoomActionDone(r) => self.room_ui.on_done(r),
+            Ev::LinkInfo(r) => {
+                self.room_ui.busy = false;
+                self.room_ui.link = Some(r);
+            }
+            Ev::InvitePreview { link, result } => {
+                self.room_ui.invites.insert(link, Some(result));
+            }
             Ev::VideoReady { key, result } => self.on_video_ready(key, result),
+            Ev::ModelReady { key, result } => self.on_model_ready(key, result),
             Ev::Select(room) => {
                 self.selected = Some(room.clone());
                 // Stay in the current space if the room is in it.
@@ -567,9 +579,11 @@ impl App {
                             let call = children.iter().any(|c| !c.in_call.is_empty());
                             let sel = self.space_filter.as_ref() == Some(&s.id);
                             let label = theme::initials(&s.name);
-                            if self.rail_icon(ui, &label, &s.name, sel, unread, call).clicked() {
+                            let resp = self.rail_icon(ui, &label, &s.name, sel, unread, call);
+                            if resp.clicked() {
                                 self.space_filter = Some(s.id.clone());
                             }
+                            self.space_menu(&resp, &s);
                             ui.add_space(4.0);
                         }
                     });
@@ -1701,8 +1715,10 @@ impl eframe::App for App {
         self.main_area(ui);
         self.go_live_dialog(&ctx);
         self.settings_dialog(&ctx);
+        self.handle_room_link();
         self.room_dialogs(&ctx);
         self.compress_dialog(&ctx);
+        self.model_viewer(&ctx);
         self.popout_windows(&ctx);
         self.chat_overlays(&ctx);
         self.error_toasts(&ctx);
