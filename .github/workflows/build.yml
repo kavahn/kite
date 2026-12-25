@@ -6,6 +6,16 @@ on:
   workflow_dispatch:
 
 jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Known-vulnerability scan (RustSec)
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
   windows:
     runs-on: windows-latest
     steps:

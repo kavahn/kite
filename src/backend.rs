@@ -178,6 +178,13 @@ async fn restore(saved: &session::Saved) -> Result<Client> {
 }
 
 async fn login(homeserver: &str, user: &str, password: &str) -> Result<Client> {
+    // Never send a password over plain HTTP (except to a server on this machine, for testing).
+    let lower = homeserver.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        && !["http://localhost", "http://127.0.0.1", "http://[::1]"].iter().any(|p| lower.starts_with(p))
+    {
+        anyhow::bail!("refusing to sign in over unencrypted http://; use https://");
+    }
     // A fresh login gets a fresh store (new device, new crypto identity).
     session::clear();
     let passphrase = session::random_passphrase();
@@ -202,6 +209,32 @@ async fn start(state: &Arc<Mutex<State>>, client: Client, ev: &EvSender, calls: 
     let user_id = client.user_id().map(|u| u.to_string()).unwrap_or_default();
     let device_id = client.device_id().map(|d| d.to_string()).unwrap_or_default();
     info!("logged in as {user_id} ({device_id})");
+    // Keep the stored session in step with refreshed tokens; sign out cleanly if the server
+    // revokes ours (e.g. the device was removed from another client).
+    {
+        let mut changes = client.subscribe_to_session_changes();
+        let (c, ev) = (client.clone(), ev.clone());
+        tokio::spawn(async move {
+            while let Ok(change) = changes.recv().await {
+                match change {
+                    matrix_sdk::SessionChange::TokensRefreshed => {
+                        if let (Some(mut saved), Some(new)) = (session::load(), c.matrix_auth().session()) {
+                            saved.session = new;
+                            if let Err(e) = session::save(&saved) {
+                                warn!("saving refreshed session: {e:#}");
+                            }
+                        }
+                    }
+                    matrix_sdk::SessionChange::UnknownToken(_) => {
+                        warn!("access token rejected by the server; signing out");
+                        session::clear();
+                        ev.send(Ev::NeedLogin { error: Some("This session was signed out by the server.".into()) });
+                        break;
+                    }
+                }
+            }
+        });
+    }
     ev.send(Ev::LoggedIn { user_id, device_id });
 
     install_handlers(&client, ev);

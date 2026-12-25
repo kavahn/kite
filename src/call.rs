@@ -257,13 +257,15 @@ impl CallManager {
     pub async fn on_sync(&self, client: &Client, to_device: &[ProcessedToDeviceEvent]) {
         for ev in to_device {
             // Element Call only accepts keys that arrived Olm-encrypted; so do we.
-            let ProcessedToDeviceEvent::Decrypted { raw, .. } = ev else { continue };
+            let ProcessedToDeviceEvent::Decrypted { raw, encryption_info } = ev else { continue };
             let Ok(v) = raw.deserialize_as::<Value>() else { continue };
             let ty = v["type"].as_str().unwrap_or_default();
             if ty != KEY_EVENT_LEGACY && ty != KEY_EVENT_STABLE {
                 continue;
             }
-            if let Some(k) = parse_key_event(&v) {
+            // Trust only the sender identity that Olm authenticated, not what the content claims.
+            let Some(sender_device) = encryption_info.sender_device.as_ref() else { continue };
+            if let Some(k) = parse_key_event(&v, encryption_info.sender.as_str(), sender_device.as_str()) {
                 debug!("received call key from {}:{} index {}", k.sender, k.device_id, k.index);
                 let mut keys = self.keys.lock();
                 keys.retain(|x| x.at.elapsed() < Duration::from_secs(300));
@@ -439,6 +441,12 @@ impl CallManager {
             .and_then(|t| t["url"].as_str())
             .map(String::from)
             .context("homeserver offers no LiveKit transport")?;
+        // The LiveKit token is a bearer credential: only ever send it over TLS.
+        let lower = lk_url.to_ascii_lowercase();
+        let local = ["ws://localhost", "ws://127.0.0.1", "ws://[::1]"].iter().any(|p| lower.starts_with(p));
+        if !(lower.starts_with("wss://") || local) {
+            anyhow::bail!("call server {lk_url} is not using TLS (wss://); refusing to connect");
+        }
 
         // 2. token
         let jwt = http
@@ -889,14 +897,22 @@ fn membership_content(device_id: &str, member_id: &str, lk_url: &str, expires: u
     c
 }
 
-fn parse_key_event(v: &Value) -> Option<ReceivedKey> {
-    let sender = v["sender"].as_str()?.to_owned();
+fn parse_key_event(v: &Value, olm_sender: &str, olm_device: &str) -> Option<ReceivedKey> {
+    let sender = olm_sender.to_owned();
     let c = &v["content"];
     let room_id = c["room_id"].as_str()?.to_owned();
     let mk = if c["media_key"].is_object() { &c["media_key"] } else { &c["keys"] };
     let key = unb64(mk["key"].as_str()?)?;
     let index = mk["index"].as_i64()? as i32;
-    let device_id = c["member"]["claimed_device_id"].as_str()?.to_owned();
+    let device_id = olm_device.to_owned();
+    // A claim that disagrees with the authenticated device is a spoofing attempt (or a bug): drop it.
+    if c["member"]["claimed_device_id"].as_str().is_some_and(|d| d != device_id) {
+        warn!("dropping call key from {sender}: claimed device doesn't match sending device {device_id}");
+        return None;
+    }
+    if key.len() != 32 && key.len() != 16 {
+        return None;
+    }
     let member_id = c["member_id"]
         .as_str()
         .or(c["member"]["id"].as_str())

@@ -1,9 +1,15 @@
 //! Persisting the login session between runs.
 //!
-//! Everything lives in `$XDG_DATA_HOME/matrix-client/` (usually `~/.local/share/matrix-client/`;
-//! `%APPDATA%\\matrix-client` on Windows):
-//! - `session.json` (mode 0600): homeserver, access token and the passphrase for the store.
-//! - `store/`: matrix-sdk's sqlite state + crypto store, encrypted with that passphrase.
+//! Secrets (access/refresh token and the passphrase that encrypts the local store) go into the
+//! OS credential store: Windows Credential Manager, macOS Keychain, or the Secret Service on
+//! Linux (KWallet / GNOME Keyring). Only if that is unavailable do they fall back to a file
+//! readable by the user alone.
+//!
+//! Files live in the per-user data dir (`~/.local/share/matrix-client/`,
+//! `%APPDATA%\matrix-client` on Windows, `~/Library/Application Support/matrix-client` on macOS):
+//! - `session.json`: either `{"in_keyring": true, "homeserver": …}` (no secrets) or, in the
+//!   fallback case, the full session.
+//! - `store/`: matrix-sdk's sqlite state + crypto store, encrypted with the passphrase.
 
 use std::{fs, io::Write, path::PathBuf};
 #[cfg(unix)]
@@ -12,12 +18,23 @@ use std::os::unix::fs::OpenOptionsExt;
 use anyhow::{Context, Result};
 use matrix_sdk::{Client, authentication::matrix::MatrixSession};
 use serde::{Deserialize, Serialize};
+use tracing::warn;
+
+const KEYRING_SERVICE: &str = "matrix-client";
+const KEYRING_USER: &str = "session";
 
 #[derive(Serialize, Deserialize)]
 pub struct Saved {
     pub homeserver: String,
     pub db_passphrase: String,
     pub session: MatrixSession,
+}
+
+/// What `session.json` holds when the secrets are in the OS credential store.
+#[derive(Serialize, Deserialize)]
+struct Marker {
+    in_keyring: bool,
+    homeserver: String,
 }
 
 pub fn data_dir() -> PathBuf {
@@ -32,26 +49,64 @@ pub fn store_dir() -> PathBuf {
     data_dir().join("store")
 }
 
+fn entry() -> Option<keyring::Entry> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| warn!("credential store unavailable: {e}")).ok()
+}
+
 pub fn load() -> Option<Saved> {
     let data = fs::read(session_file()).ok()?;
-    serde_json::from_slice(&data).ok()
+    if let Ok(m) = serde_json::from_slice::<Marker>(&data) {
+        if m.in_keyring {
+            let secret = entry()?.get_password().map_err(|e| warn!("reading session from credential store: {e}")).ok()?;
+            return serde_json::from_str(&secret).ok();
+        }
+    }
+    // Plain-file session (fallback, or written by an older version): move it into the keyring.
+    let saved: Saved = serde_json::from_slice(&data).ok()?;
+    if let Err(e) = save(&saved) {
+        warn!("re-saving session: {e:#}");
+    }
+    Some(saved)
 }
 
 pub fn save(saved: &Saved) -> Result<()> {
+    let secret = serde_json::to_string(saved)?;
+    let in_keyring = match entry().map(|e| e.set_password(&secret)) {
+        Some(Ok(())) => true,
+        Some(Err(e)) => {
+            warn!("could not store session in the OS credential store ({e}); using a private file");
+            false
+        }
+        None => false,
+    };
+    let body = if in_keyring {
+        serde_json::to_vec_pretty(&Marker { in_keyring: true, homeserver: saved.homeserver.clone() })?
+    } else {
+        serde_json::to_vec_pretty(saved)?
+    };
+    write_private(&session_file(), &body)
+}
+
+/// Atomically write a file only the current user can read (0600 on Unix; on Windows the
+/// per-user profile directory is already private to the user).
+fn write_private(path: &PathBuf, body: &[u8]) -> Result<()> {
     fs::create_dir_all(data_dir())?;
-    let tmp = data_dir().join("session.json.tmp");
+    let tmp = path.with_extension("json.tmp");
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    opts.mode(0o600); // the file holds the access token
+    opts.mode(0o600);
     let mut f = opts.open(&tmp).context("open session file")?;
-    f.write_all(&serde_json::to_vec_pretty(saved)?)?;
+    f.write_all(body)?;
     f.sync_all()?;
-    fs::rename(tmp, session_file())?;
+    fs::rename(tmp, path)?;
     Ok(())
 }
 
 pub fn clear() {
+    if let Some(e) = entry() {
+        let _ = e.delete_credential();
+    }
     let _ = fs::remove_file(session_file());
     let _ = fs::remove_dir_all(store_dir());
 }
