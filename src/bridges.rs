@@ -18,7 +18,7 @@ pub const BRIDGES: &[Bridge] = &[
         name: "Discord",
         bot: "discordbot",
         icon: Icon::Discord,
-        login: "login",
+        login: "login-qr",
         how: "Scan the QR code with the Discord app (Settings → Scan QR Code). Servers become spaces, channels become rooms, DMs come too.",
     },
     Bridge {

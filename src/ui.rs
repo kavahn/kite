@@ -279,7 +279,7 @@ impl App {
     fn save_prefs(&mut self) {
         self.prefs.gains = self.media.gains.lock().clone();
         self.prefs.master = *self.media.master.lock();
-        let _ = std::fs::create_dir_all(crate::session::data_dir());
+        let _ = crate::session::private_dir(&crate::session::data_dir());
         if let Ok(d) = serde_json::to_vec_pretty(&self.prefs) {
             let _ = std::fs::write(prefs_path(), d);
         }
@@ -454,11 +454,11 @@ impl App {
                     .inner_margin(Margin::same(28))
                     .show(ui, |ui| {
                         ui.set_width(card.x - 56.0);
-                        let (lr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.0), Sense::hover());
-                        theme::paint_logo(ui.painter(), &self.logo.wide, lr, pal().text_strong);
-                        ui.add_space(14.0);
+                        let (lr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 64.0), Sense::hover());
+                        theme::paint_logo(ui.painter(), &self.logo.mark, lr, pal().text_strong);
+                        ui.add_space(6.0);
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("Welcome back").size(22.0).strong().color(pal().text_strong));
+                            ui.label(RichText::new(theme::APP_NAME).size(26.0).strong().color(pal().text_strong));
                             ui.label(RichText::new("Sign in with your Matrix account").color(pal().text_muted));
                         });
                         ui.add_space(16.0);
@@ -1566,7 +1566,7 @@ fn source_picker_ui(ui: &mut egui::Ui, picker: &mut Picker) -> bool {
                 let msg = if !done {
                     "Looking for screens and windows…"
                 } else if cfg!(target_os = "macos") {
-                    "Nothing found. Allow Screen Recording for matrix-client in System Settings → Privacy & Security, then Refresh."
+                    "Nothing found. Allow Screen Recording for Kite in System Settings → Privacy & Security, then Refresh."
                 } else if picker.tab == SourceKind::Window {
                     "No windows found."
                 } else {

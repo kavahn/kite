@@ -5,8 +5,8 @@
 //! Linux (KWallet / GNOME Keyring). Only if that is unavailable do they fall back to a file
 //! readable by the user alone.
 //!
-//! Files live in the per-user data dir (`~/.local/share/matrix-client/`,
-//! `%APPDATA%\matrix-client` on Windows, `~/Library/Application Support/matrix-client` on macOS):
+//! Files live in the per-user data dir (`~/.local/share/kite/`,
+//! `%APPDATA%\kite` on Windows, `~/Library/Application Support/kite` on macOS):
 //! - `session.json`: either `{"in_keyring": true, "homeserver": …}` (no secrets) or, in the
 //!   fallback case, the full session.
 //! - `store/`: matrix-sdk's sqlite state + crypto store, encrypted with the passphrase.
@@ -20,7 +20,9 @@ use matrix_sdk::{Client, authentication::matrix::MatrixSession};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-const KEYRING_SERVICE: &str = "matrix-client";
+const KEYRING_SERVICE: &str = "kite";
+/// The app was called matrix-client before; its data and keychain entry are moved over once.
+const OLD_NAME: &str = "matrix-client";
 const KEYRING_USER: &str = "session";
 
 #[derive(Serialize, Deserialize)]
@@ -38,7 +40,37 @@ struct Marker {
 }
 
 pub fn data_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("matrix-client")
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("kite")
+}
+
+/// Move data from the old app name, so existing logins and history carry over.
+pub fn migrate_old_name() {
+    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    let (old, new) = (base.join(OLD_NAME), data_dir());
+    if old.is_dir() && !new.exists() {
+        match fs::rename(&old, &new) {
+            Ok(()) => tracing::info!("moved {} to {}", old.display(), new.display()),
+            Err(e) => warn!("couldn't move old data folder: {e}"),
+        }
+    }
+    let Ok(old_entry) = keyring::Entry::new(OLD_NAME, KEYRING_USER) else { return };
+    let Ok(secret) = old_entry.get_password() else { return };
+    let Some(new_entry) = entry() else { return };
+    if new_entry.get_password().is_err() && new_entry.set_password(&secret).is_ok() {
+        let _ = old_entry.delete_credential();
+    }
+}
+
+/// Create `dir` readable only by the current user (0700 on Unix; Windows profile folders are
+/// already per-user).
+pub fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 fn session_file() -> PathBuf {
@@ -90,7 +122,7 @@ pub fn save(saved: &Saved) -> Result<()> {
 /// Atomically write a file only the current user can read (0600 on Unix; on Windows the
 /// per-user profile directory is already private to the user).
 fn write_private(path: &PathBuf, body: &[u8]) -> Result<()> {
-    fs::create_dir_all(data_dir())?;
+    private_dir(&data_dir())?;
     let tmp = path.with_extension("json.tmp");
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -118,7 +150,8 @@ pub fn random_passphrase() -> String {
 }
 
 pub async fn build_client(homeserver: &str, passphrase: &str) -> Result<Client> {
-    fs::create_dir_all(store_dir())?;
+    private_dir(&data_dir())?;
+    private_dir(&store_dir())?;
     let client = Client::builder()
         .server_name_or_homeserver_url(homeserver)
         .sqlite_store(store_dir(), Some(passphrase))

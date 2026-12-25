@@ -497,7 +497,7 @@ impl App {
     pub(super) fn toggle_deafen(&mut self) {
         let deaf = !self.media.deafened.load(Ordering::Relaxed);
         self.media.deafened.store(deaf, Ordering::Relaxed);
-        // Like Discord: deafening also mutes; undeafening leaves the mic as it was.
+        // Deafening also mutes; undeafening leaves the mic as it was.
         if deaf && self.in_call() && !self.call.muted {
             self.send(Cmd::SetMuted(true));
         }
@@ -1297,7 +1297,7 @@ impl App {
             let vid = egui::ViewportId::from_hash_of(("popout", &key));
             let closed = ctx.show_viewport_immediate(
                 vid,
-                egui::ViewportBuilder::default().with_title(format!("{label} — matrix-client")).with_inner_size([960.0, 540.0]).with_min_inner_size([320.0, 180.0]),
+                egui::ViewportBuilder::default().with_title(format!("{label} — Kite")).with_inner_size([960.0, 540.0]).with_min_inner_size([320.0, 180.0]),
                 |ui, _class| {
                     let rect = ui.max_rect();
                     let resp = ui.interact(rect, egui::Id::unique(("popout-area", vid)), Sense::click());

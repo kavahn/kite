@@ -3499,6 +3499,54 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "kite"
+version = "0.2.0"
+dependencies = [
+ "aes 0.9.4",
+ "anyhow",
+ "ashpd",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "cpal",
+ "ctr",
+ "dirs",
+ "eframe",
+ "egui-phosphor",
+ "eyeball-im",
+ "futures-util",
+ "global-hotkey",
+ "image",
+ "keyring",
+ "linkify",
+ "livekit",
+ "matrix-sdk",
+ "matrix-sdk-base",
+ "matrix-sdk-ui",
+ "mime",
+ "mime_guess",
+ "nnnoiseless",
+ "nokhwa",
+ "notify-rust",
+ "open",
+ "parking_lot",
+ "pulldown-cmark",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "rfd",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "twemoji-assets",
+ "windows-sys 0.61.2",
+ "winresource",
+]
+
+[[package]]
 name = "konst"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4013,52 +4061,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9"
 dependencies = [
  "regex-automata",
-]
-
-[[package]]
-name = "matrix-client"
-version = "0.1.0"
-dependencies = [
- "aes 0.9.4",
- "anyhow",
- "ashpd",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "cpal",
- "ctr",
- "dirs",
- "eframe",
- "egui-phosphor",
- "eyeball-im",
- "futures-util",
- "global-hotkey",
- "image",
- "keyring",
- "linkify",
- "livekit",
- "matrix-sdk",
- "matrix-sdk-base",
- "matrix-sdk-ui",
- "mime",
- "mime_guess",
- "nnnoiseless",
- "nokhwa",
- "notify-rust",
- "open",
- "parking_lot",
- "pulldown-cmark",
- "rand 0.9.5",
- "reqwest 0.12.28",
- "rfd",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "twemoji-assets",
 ]
 
 [[package]]
@@ -9031,6 +9033,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml",
+ "version_check",
 ]
 
 [[package]]

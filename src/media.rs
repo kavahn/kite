@@ -132,7 +132,7 @@ pub struct Media {
     pub camera_quality: Mutex<ReceiveQuality>,
 }
 
-/// Discord-style volume controls: one per user (their mic) and one per screen share audio.
+/// Volume controls: one per user (their mic) and one per screen share audio.
 pub fn gain_key(identity: &str, screen: bool) -> String {
     format!("{identity}|{}", if screen { "screen" } else { "mic" })
 }

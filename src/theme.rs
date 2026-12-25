@@ -10,12 +10,14 @@ pub use crate::themes::{contrast_on, pal};
 use crate::themes::ThemeChoice;
 
 
-pub const APP_NAME: &str = "matrix-client";
+pub const APP_NAME: &str = "Kite";
+/// Lower-case name for files, the Linux app id and the binary.
+pub const APP_ID: &str = "kite";
 
-/// The logo as white-on-transparent textures, tinted when drawn so it follows the theme.
+/// The logo (a swallow-tailed kite) as a white-on-transparent texture, tinted when drawn so it
+/// follows the theme.
 pub struct Logo {
     pub mark: egui::TextureHandle,
-    pub wide: egui::TextureHandle,
 }
 
 fn decode_png(bytes: &[u8]) -> egui::ColorImage {
@@ -27,8 +29,7 @@ impl Logo {
     pub fn load(ctx: &egui::Context) -> Self {
         let opts = egui::TextureOptions::LINEAR;
         Self {
-            mark: ctx.load_texture("logo-mark", decode_png(include_bytes!("../assets/logo-mark.png")), opts),
-            wide: ctx.load_texture("logo-wide", decode_png(include_bytes!("../assets/logo-wide.png")), opts),
+            mark: ctx.load_texture("logo", decode_png(include_bytes!("../assets/logo-mark.png")), opts),
         }
     }
 }
@@ -146,7 +147,7 @@ pub fn initials(name: &str) -> String {
     }
 }
 
-/// Circle avatar with initials; `ring` draws Discord's green "speaking" outline.
+/// Circle avatar with initials; `ring` draws the green "speaking" outline.
 pub fn avatar(ui: &mut Ui, seed: &str, name: &str, size: f32, ring: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     paint_avatar(ui, rect.center(), seed, name, size, ring);
@@ -168,7 +169,7 @@ pub fn paint_avatar(ui: &Ui, center: Pos2, seed: &str, name: &str, size: f32, ri
     );
 }
 
-/// Round icon button like Discord's bottom-bar controls. `danger` = red background.
+/// Round icon button for the voice controls. `danger` = red background.
 pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str, active: bool, danger: bool) -> Response {
     icon_button_sized(ui, icon, tooltip, active, danger, 32.0)
 }

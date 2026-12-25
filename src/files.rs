@@ -109,7 +109,22 @@ fn downloads_dir() -> PathBuf {
 }
 
 fn open_cache_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("matrix-client").join("files")
+    let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join(crate::theme::APP_ID).join("files");
+    let _ = crate::session::private_dir(&dir);
+    dir
+}
+
+/// Files decrypted for "Open" and pasted images are only needed briefly; remove any older than a
+/// day at startup so decrypted copies don't pile up.
+pub fn clean_open_cache() {
+    let Ok(entries) = std::fs::read_dir(open_cache_dir()) else { return };
+    let day = std::time::Duration::from_secs(24 * 3600);
+    for e in entries.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > day);
+        if old && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Pick `dir/name`, or `dir/name (1)` etc., without ever replacing an existing file.
@@ -303,7 +318,7 @@ async fn upload_inner(
     let room_encrypted = room.latest_encryption_state().await.map(|s| s.is_encrypted()).unwrap_or(true);
     let encrypted = room_encrypted || multi;
     if multi {
-        let note = format!("Sent in {n_parts} parts (each upload is limited to {}). Only matrix-client can download it; Element can't.", human_size(part));
+        let note = format!("Sent in {n_parts} parts (each upload is limited to {}). Only Kite can download it; Element can't.", human_size(part));
         shared.update_transfer(id, |t| t.note = Some(note));
     }
     let octet: mime::Mime = mime::APPLICATION_OCTET_STREAM;
@@ -369,7 +384,7 @@ async fn upload_inner(
     let mut content = json!({ "msgtype": msgtype, "body": name, "filename": name, "info": info });
     if multi {
         content["body"] = json!(format!(
-            "{name} ({}, split into {n_parts} parts: download it with matrix-client)",
+            "{name} ({}, split into {n_parts} parts: download it with Kite)",
             human_size(size)
         ));
         content[PARTS_FIELD] = json!(uris);
@@ -448,7 +463,13 @@ async fn download_to(
     if parts.len() > 1 && dec.is_none() {
         bail!("split file without encryption info");
     }
-    let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).build()?;
+    // The bearer token goes only to our homeserver: reqwest drops it on cross-host redirects,
+    // and plain http is refused when the homeserver uses https.
+    let http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .https_only(client.homeserver().scheme() == "https")
+        .redirect(reqwest::redirect::Policy::limited(3))
+        .build()?;
     let mut out = tokio::fs::File::create(dest).await?;
     let mut done = 0u64;
     for mxc in &parts {
@@ -509,7 +530,7 @@ fn decode_limited(bytes: &[u8]) -> Result<image::DynamicImage> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(512 * 1024 * 1024);
+    limits.max_alloc = Some(256 * 1024 * 1024);
     r.limits(limits);
     Ok(r.decode()?)
 }

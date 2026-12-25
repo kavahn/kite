@@ -1017,7 +1017,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!(
-                        "Files over {} are sent in parts that only matrix-client can download; Element can't open them. You can change the limit in Settings.",
+                        "Files over {} are sent in parts that only Kite can download; Element can't open them. You can change the limit in Settings.",
                         human_size(part)
                     ))
                     .small()
@@ -1377,7 +1377,7 @@ mod shot {
         let (id, _) = shared.add_transfer(true, Some(rid.clone()), "raid-footage.mp4".into(), 1_800_000_000);
         shared.update_transfer(id, |t: &mut Transfer| {
             t.done = 700_000_000;
-            t.note = Some("Sent in 20 parts. Only matrix-client can download it; Element can't.".into());
+            t.note = Some("Sent in 20 parts. Only Kite can download it; Element can't.".into());
         });
         let (id, _) = shared.add_transfer(false, None, "notes.pdf".into(), 1_000_000);
         shared.update_transfer(id, |t| {

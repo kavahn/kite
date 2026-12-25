@@ -2,8 +2,18 @@ name: build
 
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+# Read-only unless a job asks for more (only the release job does).
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   audit:
@@ -25,11 +35,22 @@ jobs:
         with:
           cache-on-failure: true
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
+      - name: Installer and portable zip
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            $inno = "${env:ProgramFiles(x86)}\Inno Setup 6"
+            if (-not (Test-Path "$inno\ISCC.exe")) { choco install innosetup -y --no-progress }
+            $env:Path += ";$inno"
+          }
+          iscc /DVersion=$version packaging\windows\installer.iss
+          Compress-Archive -Path target\release\kite.exe -DestinationPath "dist\Kite-$version-windows-x64-portable.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: matrix-client-windows-x64
-          path: target/release/matrix-client.exe
+          name: windows
+          path: dist/*
 
   macos:
     runs-on: macos-latest
@@ -40,11 +61,16 @@ jobs:
         with:
           cache-on-failure: true
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          mkdir -p dist
+          zip -j "dist/Kite-$version-macos-arm64.zip" target/release/kite
       - uses: actions/upload-artifact@v4
         with:
-          name: matrix-client-macos-arm64
-          path: target/release/matrix-client
+          name: macos
+          path: dist/*
 
   linux:
     runs-on: ubuntu-24.04
@@ -55,7 +81,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libglib2.0-dev libva-dev libdrm-dev libgbm-dev libasound2-dev \
             libx11-dev libxext-dev libxfixes-dev libxdamage-dev libxrandr-dev libxcomposite-dev \
-            libxkbcommon-dev libwayland-dev libsqlite3-dev libdbus-1-dev pkg-config
+            libxkbcommon-dev libwayland-dev libsqlite3-dev libdbus-1-dev libv4l-dev pkg-config
       # libwebrtc's bundled libc++ needs clang >= 21; Ubuntu 24.04 ships 18.
       - name: Clang 21
         run: |
@@ -68,10 +94,48 @@ jobs:
         with:
           cache-on-failure: true
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Test
-        run: cargo test --release
+        run: cargo test --release --locked
+      - name: Package
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          name="Kite-$version-linux-x64"
+          mkdir -p "dist/$name"
+          cp target/release/kite packaging/linux/kite.desktop packaging/linux/install.sh "dist/$name/"
+          cp assets/icons/app-256.png "dist/$name/kite.png"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          rm -r "dist/$name"
       - uses: actions/upload-artifact@v4
         with:
-          name: matrix-client-linux-x64
-          path: target/release/matrix-client
+          name: linux
+          path: dist/*
+
+  # Pushing a vX.Y.Z tag publishes a GitHub release with every build, checksums and signed
+  # build provenance (verify with: gh attestation verify <file> --repo kavahn/kite).
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [audit, windows, macos, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Tags with a suffix (v1.2.0-beta.1) are marked as pre-releases.
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes $pre

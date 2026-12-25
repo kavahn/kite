@@ -1,6 +1,6 @@
 [package]
-name = "matrix-client"
-version = "0.1.0"
+name = "kite"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 
@@ -46,6 +46,7 @@ nnnoiseless = { version = "0.5", default-features = false }
 [target.'cfg(windows)'.dependencies]
 # No system SQLite on Windows.
 matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-sqlite"] }
+windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
 
 # Global keybinds (push to talk) on Windows and macOS. Linux uses the desktop portal.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
@@ -66,6 +67,11 @@ features = ["input-v4l"]
 
 [profile.release]
 strip = true
+lto = "thin"
+codegen-units = 1
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 # On Wayland the screen-share portal answers over D-Bus, which needs a running GLib main loop.
 [target.'cfg(target_os = "linux")'.dependencies]

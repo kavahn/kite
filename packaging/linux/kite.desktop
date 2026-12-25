@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kite
+GenericName=Chat
+Comment=Matrix chat with voice, video and screen sharing
+Exec=kite
+Icon=kite
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+StartupWMClass=kite
+Keywords=matrix;chat;voice;call;

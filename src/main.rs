@@ -24,18 +24,42 @@ mod ui;
 use eframe::egui;
 use tracing_subscriber::EnvFilter;
 
+/// Only load DLLs from System32 and the app's own folder, never the current directory, so a
+/// planted DLL next to a downloaded file can't be picked up.
+#[cfg(windows)]
+fn harden_dll_search() {
+    use windows_sys::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories, SetDllDirectoryW,
+    };
+    unsafe {
+        SetDllDirectoryW([0u16].as_ptr());
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+    }
+}
+
 fn main() -> eframe::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("warn,matrix_client=info,livekit=warn")),
-        )
-        .init();
+    #[cfg(windows)]
+    harden_dll_search();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,kite=info,livekit=warn"));
+    // Windows release builds have no console, so log to a file in the (per-user) data folder.
+    #[cfg(all(windows, not(debug_assertions)))]
+    {
+        let _ = session::private_dir(&session::data_dir());
+        match std::fs::File::create(session::data_dir().join("app.log")) {
+            Ok(f) => tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(std::sync::Mutex::new(f)).init(),
+            Err(_) => tracing_subscriber::fmt().with_env_filter(filter).init(),
+        }
+    }
+    #[cfg(not(all(windows, not(debug_assertions))))]
+    tracing_subscriber::fmt().with_env_filter(filter).init();
 
     // Both aws-lc-rs (matrix-sdk) and ring (livekit's websocket) get compiled in,
     // so rustls can't pick a default and panics on the first TLS connection that
     // doesn't pass one explicitly. Pin aws-lc-rs process-wide.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    session::migrate_old_name();
+    files::clean_open_cache();
 
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -44,7 +68,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(theme::APP_NAME)
-            .with_app_id(theme::APP_NAME)
+            .with_app_id(theme::APP_ID)
             .with_icon(std::sync::Arc::new(theme::window_icon()))
             .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([600.0, 400.0]),
@@ -59,7 +83,7 @@ fn main() -> eframe::Result<()> {
     let shared = shared::Shared::new();
     let shared_ui = shared.clone();
     let result = eframe::run_native(
-        "matrix-client",
+        theme::APP_NAME,
         options,
         Box::new(move |cc| {
             let ev = backend::EvSender::new(ev_tx, cc.egui_ctx.clone());

@@ -291,7 +291,7 @@ async fn login(homeserver: &str, user: &str, password: &str) -> Result<Client> {
     client
         .matrix_auth()
         .login_username(user, password)
-        .initial_device_display_name("matrix-client (Rust)")
+        .initial_device_display_name("Kite")
         .send()
         .await
         .context("login")?;

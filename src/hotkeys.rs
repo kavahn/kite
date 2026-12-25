@@ -276,7 +276,7 @@ mod portal {
         }
         // Unsandboxed apps have no app id of their own; tell the portal which app we are so the
         // desktop can remember the keys. Older portals don't have this, which is fine.
-        if let Ok(id) = "com.kavahn.MatrixClient".try_into() {
+        if let Ok(id) = "com.kavahn.Kite".try_into() {
             let _ = ashpd::register_host_app(id).await;
         }
         let proxy = GlobalShortcuts::new().await?;
