@@ -1234,14 +1234,23 @@ impl App {
         }
         p.image(tex_id, rect, self.viewer.uv(), Color32::WHITE);
 
+        // Show the stream's real size from WebRTC stats: your own preview is drawn smaller than
+        // what's sent, to save CPU.
+        let (mut sw, mut sh, mut sfps) = (size[0] as u32, size[1] as u32, fps);
         let extra = {
             let st = self.media.stats.lock();
             st.tracks.get(key).map(|t| {
+                if t.width > 0 && t.height > 0 {
+                    (sw, sh) = (t.width, t.height);
+                    if t.fps > 0.0 {
+                        sfps = t.fps as f32;
+                    }
+                }
                 let codec = if t.codec.is_empty() { String::new() } else { format!("  ·  {}", t.codec.to_uppercase()) };
                 format!("{codec}  ·  {}", settings::fmt_kbps(t.kbps))
             })
         };
-        let info = format!("{label}  ·  {}×{}  ·  {:.0} fps{}", size[0], size[1], fps, extra.unwrap_or_default());
+        let info = format!("{label}  ·  {sw}×{sh}  ·  {sfps:.0} fps{}", extra.unwrap_or_default());
         let g = p.layout_no_wrap(info, egui::FontId::proportional(12.0), Color32::WHITE);
         let ir = Rect::from_min_size(area.min + Vec2::new(10.0, 10.0), g.size() + Vec2::new(14.0, 8.0));
         p.rect_filled(ir, CornerRadius::same(6), Color32::from_black_alpha(170));

@@ -723,6 +723,27 @@ impl CallManager {
                     .sum();
                 if let Some((_, mut t)) = best {
                     t.kbps = kbps(&mut prev, "_local_video", video_sent);
+                    if log_due("out") {
+                        let bwe = s
+                            .publisher_stats
+                            .iter()
+                            .filter_map(|x| match x {
+                                S::CandidatePair(c) if c.candidate_pair.nominated => Some(c.candidate_pair.available_outgoing_bitrate),
+                                _ => None,
+                            })
+                            .fold(0.0f64, f64::max);
+                        info!(
+                            "sending video: {}x{} {:.0} fps {:.0} kbps (link estimate {:.0} kbps) {} {} limited by {}",
+                            t.width,
+                            t.height,
+                            t.fps,
+                            t.kbps,
+                            bwe / 1000.0,
+                            t.codec,
+                            t.encoder,
+                            if t.limited_by.is_empty() { "nothing" } else { &t.limited_by },
+                        );
+                    }
                     out.tracks.insert("local-screen".into(), t);
                 }
             }
@@ -742,6 +763,12 @@ impl CallManager {
                     })
                     .unwrap_or_default();
                 let k = kbps(&mut prev, &sid, i.inbound.bytes_received);
+                if log_due(&sid) {
+                    info!(
+                        "receiving video {sid}: {}x{} {:.0} fps {:.0} kbps {codec} dropped {}",
+                        i.inbound.frame_width, i.inbound.frame_height, i.inbound.frames_per_second, k, i.inbound.frames_dropped
+                    );
+                }
                 out.tracks.insert(
                     sid,
                     crate::media::TrackStats {
@@ -1177,5 +1204,19 @@ fn video_quality(q: crate::media::ReceiveQuality) -> livekit::track::VideoQualit
         R::Auto | R::High => V::High,
         R::Medium => V::Medium,
         R::Low => V::Low,
+    }
+}
+
+/// True at most every 10 s per key, so call quality lands in the log without flooding it.
+fn log_due(key: &str) -> bool {
+    static LAST: std::sync::Mutex<Option<HashMap<String, Instant>>> = std::sync::Mutex::new(None);
+    let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    match map.get(key) {
+        Some(t) if t.elapsed() < Duration::from_secs(10) => false,
+        _ => {
+            map.insert(key.to_owned(), Instant::now());
+            true
+        }
     }
 }

@@ -545,3 +545,131 @@ fn capture_thread(
     }
     info!("screen capture loop ended");
 }
+
+#[cfg(test)]
+mod loopback {
+    //! Sends a moving 3440×1440 picture between two peer connections in this process with the
+    //! same sender settings a screen share uses, and prints what the encoder actually produces.
+    //! `cargo test --release encoder_keeps_resolution -- --ignored --nocapture`
+    //! (CODEC=VP9|VP8|H264|AV1, FPS, KBPS env vars).
+    use livekit::webrtc::{
+        peer_connection::{AnswerOptions, OfferOptions},
+        peer_connection_factory::{PeerConnectionFactory, RtcConfiguration, native::PeerConnectionFactoryExt},
+        prelude::*,
+        rtp_parameters::DegradationPreference,
+        rtp_transceiver::{RtpTransceiverDirection, RtpTransceiverInit},
+        stats::RtcStats,
+        video_frame::{I420Buffer, VideoFrame, VideoRotation},
+        video_source::{VideoResolution, native::NativeVideoSource},
+    };
+    use std::time::{Duration, Instant};
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn encoder_keeps_resolution() {
+        let codec = std::env::var("CODEC").unwrap_or("VP9".into());
+        let fps: f64 = std::env::var("FPS").ok().and_then(|s| s.parse().ok()).unwrap_or(60.0);
+        let kbps: u64 = std::env::var("KBPS").ok().and_then(|s| s.parse().ok()).unwrap_or(20_000);
+        let svc = std::env::var("SVC").ok();
+        let (w, h) = (3440u32, 1440u32);
+        let f = PeerConnectionFactory::default();
+        let a = f.create_peer_connection(RtcConfiguration::default()).unwrap();
+        let b = f.create_peer_connection(RtcConfiguration::default()).unwrap();
+        for (from, to) in [(&a, b.clone()), (&b, a.clone())] {
+            let rt = tokio::runtime::Handle::current();
+            from.on_ice_candidate(Some(Box::new(move |c: IceCandidate| {
+                let to = to.clone();
+                rt.spawn(async move {
+                    let _ = to.add_ice_candidate(c).await;
+                });
+            })));
+        }
+        let source = NativeVideoSource::new(VideoResolution { width: w, height: h }, true);
+        let track = f.create_video_track("screen", source.clone());
+        let mut enc = RtpEncodingParameters::default();
+        enc.active = true;
+        enc.max_bitrate = Some(kbps * 1000);
+        enc.max_framerate = Some(fps);
+        enc.scale_resolution_down_by = Some(1.0);
+        enc.scalability_mode = svc;
+        let tr = a
+            .add_transceiver(
+                track.into(),
+                RtpTransceiverInit { direction: RtpTransceiverDirection::SendOnly, stream_ids: vec!["s".into()], send_encodings: vec![enc] },
+            )
+            .unwrap();
+        let caps = f.get_rtp_sender_capabilities(MediaType::Video);
+        let mime = format!("video/{codec}");
+        let prefs: Vec<_> = caps.codecs.into_iter().filter(|c| c.mime_type.eq_ignore_ascii_case(&mime)).collect();
+        assert!(!prefs.is_empty(), "{codec} not supported");
+        tr.set_codec_preferences(prefs).unwrap();
+        let mut p = tr.sender().parameters();
+        p.set_degradation_preference(DegradationPreference::MaintainResolution);
+        tr.sender().set_parameters(p).unwrap();
+        let offer = a.create_offer(OfferOptions::default()).await.unwrap();
+        a.set_local_description(offer.clone()).await.unwrap();
+        b.set_remote_description(offer).await.unwrap();
+        let answer = b.create_answer(AnswerOptions::default()).await.unwrap();
+        b.set_local_description(answer.clone()).await.unwrap();
+        a.set_remote_description(answer).await.unwrap();
+
+        // Screen-like content: mostly static text-ish noise with a moving block.
+        let mut base = I420Buffer::new(w, h);
+        {
+            let (y, u, v) = base.data_mut();
+            let mut s = 1u32;
+            for px in y.iter_mut() {
+                s = s.wrapping_mul(1103515245).wrapping_add(12345);
+                *px = if (s >> 16) & 7 == 0 { 20 } else { 230 };
+            }
+            u.fill(128);
+            v.fill(128);
+        }
+        let start = Instant::now();
+        let mut next_stat = Duration::from_secs(1);
+        let mut n = 0u64;
+        while start.elapsed() < Duration::from_secs(12) {
+            let mut buf = I420Buffer::new(w, h);
+            {
+                let (sy, _, _) = base.strides();
+                let (by, bu, bv) = base.data();
+                let (y, u, v) = buf.data_mut();
+                y.copy_from_slice(by);
+                u.copy_from_slice(bu);
+                v.copy_from_slice(bv);
+                let x0 = ((n * 23) % (w as u64 - 400)) as usize;
+                for row in 200..600usize {
+                    for x in x0..x0 + 400 {
+                        y[row * sy as usize + x] = ((x + row + n as usize) & 255) as u8;
+                    }
+                }
+            }
+            source.capture_frame(&VideoFrame { rotation: VideoRotation::VideoRotation0, timestamp_us: start.elapsed().as_micros() as i64, buffer: buf, frame_metadata: Default::default() });
+            n += 1;
+            if start.elapsed() >= next_stat {
+                next_stat += Duration::from_secs(1);
+                for s in a.get_stats().await.unwrap() {
+                    if let RtcStats::OutboundRtp(o) = s
+                        && o.stream.kind == "video"
+                    {
+                        println!(
+                            "{:>4.1}s {}x{} {:.0}fps target {:.0}kbps enc={} limit={:?} res_changes={}",
+                            start.elapsed().as_secs_f32(),
+                            o.outbound.frame_width,
+                            o.outbound.frame_height,
+                            o.outbound.frames_per_second,
+                            o.outbound.target_bitrate / 1000.0,
+                            o.outbound.encoder_implementation,
+                            o.outbound.quality_limitation_reason,
+                            o.outbound.quality_limitation_resolution_changes,
+                        );
+                    }
+                }
+            }
+            let due = Duration::from_secs_f64(n as f64 / fps);
+            if let Some(d) = due.checked_sub(start.elapsed()) {
+                tokio::time::sleep(d).await;
+            }
+        }
+    }
+}
