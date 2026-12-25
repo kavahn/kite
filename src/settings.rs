@@ -576,6 +576,10 @@ impl App {
     }
 
     pub(super) fn settings_dialog(&mut self, ctx: &egui::Context) {
+        // A call has its own audio engine; the test's would open the mic a second time.
+        if self.in_call() && self.settings.test_engine.is_some() {
+            self.settings.test_engine = None;
+        }
         if !self.settings_open {
             if self.settings.testing || self.settings.test_engine.is_some() {
                 self.stop_mic_test();

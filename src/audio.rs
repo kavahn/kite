@@ -34,8 +34,17 @@ use crate::{
 
 pub const RATE: u32 = 48_000;
 const FRAME_10MS: usize = (RATE / 100) as usize; // 480
-/// Max buffered remote audio per track (stereo samples) before we drop the oldest: 200 ms.
-const MAX_BUFFER: usize = (RATE as usize / 5) * 2;
+/// Max buffered remote audio per track (stereo samples): 120 ms. Past that (clock drift between
+/// the call and your speakers), trim back to 40 ms instead of sitting at the maximum.
+const MAX_BUFFER: usize = (RATE as usize * 12 / 100) * 2;
+const TRIM_TO: usize = (RATE as usize * 4 / 100) * 2;
+/// The mic-test loopback keeps at most 30 ms queued (stereo samples). Mic and speakers run on
+/// separate clocks, so without a tight cap the echo slowly falls behind.
+const MAX_LOOPBACK: usize = FRAME_10MS * 3 * 2;
+/// Requested device buffer (frames at 48 kHz) on PulseAudio/PipeWire, whose defaults are huge:
+/// mic delivered in 10 ms pieces, playback kept ~40 ms ahead (2 × 960 frames... see cpal).
+const PULSE_IN_FRAMES: u32 = 480;
+const PULSE_OUT_FRAMES: u32 = 960;
 /// Samples kept for the spectrum display.
 pub const SCOPE_LEN: usize = 4096;
 
@@ -63,19 +72,22 @@ impl PlaySource {
     pub fn push(&self, data: &[i16]) {
         let mut b = self.buf.lock();
         b.extend(data.iter().map(|s| *s as f32 / 32768.0));
-        while b.len() > MAX_BUFFER {
-            b.pop_front();
+        if b.len() > MAX_BUFFER {
+            let extra = (b.len() - TRIM_TO) & !1;
+            b.drain(..extra);
         }
     }
 
+    /// Mic-test loopback: kept short so you hear yourself without delay.
     fn push_mono(&self, data: &[f32]) {
         let mut b = self.buf.lock();
         for s in data {
             b.push_back(*s);
             b.push_back(*s);
         }
-        while b.len() > MAX_BUFFER {
-            b.pop_front();
+        if b.len() > MAX_LOOPBACK {
+            let extra = (b.len() - FRAME_10MS * 2) & !1;
+            b.drain(..extra);
         }
     }
 }
@@ -242,7 +254,7 @@ impl Resampler {
     }
 }
 
-fn pick_config(dev: &cpal::Device, input: bool) -> Result<(cpal::StreamConfig, cpal::SampleFormat)> {
+fn pick_config(dev: &cpal::Device, input: bool, host: cpal::HostId) -> Result<(cpal::StreamConfig, cpal::SampleFormat)> {
     let default = if input { dev.default_input_config()? } else { dev.default_output_config()? };
     let ch = default.channels();
     // Prefer 48 kHz f32 if the device offers it (PipeWire always does).
@@ -255,10 +267,24 @@ fn pick_config(dev: &cpal::Device, input: bool) -> Result<(cpal::StreamConfig, c
         if let Some(r) = ranges.iter().find(|r| {
             r.sample_format() == fmt && r.channels() == ch && r.min_sample_rate() <= RATE && r.max_sample_rate() >= RATE
         }) {
-            return Ok((cpal::StreamConfig { channels: r.channels(), sample_rate: RATE, buffer_size: cpal::BufferSize::Default }, fmt));
+            return Ok((cpal::StreamConfig { channels: r.channels(), sample_rate: RATE, buffer_size: buffer_size(r.buffer_size(), input, host) }, fmt));
         }
     }
     Ok((default.config(), default.sample_format()))
+}
+
+/// Small fixed buffers on PulseAudio/PipeWire; the platform default everywhere else.
+fn buffer_size(supported: &cpal::SupportedBufferSize, input: bool, host: cpal::HostId) -> cpal::BufferSize {
+    #[cfg(target_os = "linux")]
+    if host == cpal::HostId::PulseAudio {
+        let want = if input { PULSE_IN_FRAMES } else { PULSE_OUT_FRAMES };
+        return cpal::BufferSize::Fixed(match supported {
+            cpal::SupportedBufferSize::Range { min, max } => want.clamp(*min, (*max).max(*min)),
+            cpal::SupportedBufferSize::Unknown => want,
+        });
+    }
+    let _ = (supported, input, host);
+    cpal::BufferSize::Default
 }
 
 /// The chosen device, or the default one if it isn't there any more.
@@ -305,7 +331,7 @@ fn open_streams_on(sh: &Arc<Shared>, host: cpal::Host, mic_tx: tokio::sync::mpsc
 
     // ---------- output ----------
     let out_dev = find_device(&host, want_out.as_deref(), false).context("no audio output device")?;
-    let (out_cfg, out_fmt) = pick_config(&out_dev, false)?;
+    let (out_cfg, out_fmt) = pick_config(&out_dev, false, host.id())?;
     let out_name = dev_name(&out_dev);
     info!("audio out ({:?}): {out_name} {:?} {:?}", host.id(), out_cfg, out_fmt);
     let out_ch = out_cfg.channels as usize;
@@ -333,7 +359,7 @@ fn open_streams_on(sh: &Arc<Shared>, host: cpal::Host, mic_tx: tokio::sync::mpsc
             None
         }
         Some(in_dev) => {
-            let (in_cfg, in_fmt) = pick_config(&in_dev, true)?;
+            let (in_cfg, in_fmt) = pick_config(&in_dev, true, host.id())?;
             in_name = dev_name(&in_dev);
             info!("audio in ({:?}): {in_name} {:?} {:?}", host.id(), in_cfg, in_fmt);
             let in_ch = in_cfg.channels as usize;
@@ -608,6 +634,34 @@ mod tests {
 
 #[cfg(test)]
 mod device_list {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    /// `cargo test callback_sizes -- --ignored --nocapture`: opens the default mic and speakers for
+    /// one second (silence out, nothing kept) and prints the callback sizes the server gives us.
+    #[test]
+    #[ignore]
+    fn callback_sizes() {
+        let host = cpal::default_host();
+        let (o, i) = (host.default_output_device().unwrap(), host.default_input_device().unwrap());
+        let (oc, of) = super::pick_config(&o, false, host.id()).unwrap();
+        let (ic, ifm) = super::pick_config(&i, true, host.id()).unwrap();
+        println!("host {:?} out {oc:?} {of:?} in {ic:?} {ifm:?}", host.id());
+        let osz = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let isz = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (a, b) = (osz.clone(), isz.clone());
+        let och = oc.channels as usize;
+        let ich = ic.channels as usize;
+        let os = o.build_output_stream::<f32, _, _>(oc, move |d, _| { d.fill(0.0); a.lock().push(d.len() / och) }, |e| eprintln!("{e}"), None).unwrap();
+        let is = i.build_input_stream::<f32, _, _>(ic, move |d: &[f32], _| b.lock().push(d.len() / ich), |e| eprintln!("{e}"), None).unwrap();
+        os.play().unwrap();
+        is.play().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        drop((os, is));
+        let (o, i) = (osz.lock(), isz.lock());
+        println!("out callbacks/s {} max frames {:?}", o.len(), o.iter().max());
+        println!("in  callbacks/s {} max frames {:?}", i.len(), i.iter().max());
+    }
+
     /// `cargo test list_devices -- --ignored --nocapture`: prints devices without opening them.
     #[test]
     #[ignore]
