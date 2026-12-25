@@ -8417,8 +8417,6 @@ dependencies = [
 [[package]]
 name = "webrtc-sys"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b84005da1a0089470a5f3ff18b99ac1166f8feee5bd5d6e802059697befba09"
 dependencies = [
  "cc",
  "cxx",

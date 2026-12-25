@@ -83,3 +83,7 @@ livekit = { version = "0.15", features = ["rustls-tls-native-roots", "glib-main-
 cpal = { version = "0.18", features = ["pulseaudio"] }
 # Global keybinds through the desktop's GlobalShortcuts portal (works on Wayland).
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "global_shortcuts"] }
+
+[patch.crates-io]
+# Local fix for the VA-API H.264 encoder crashing in Mesa (see vendor/webrtc-sys/KITE-PATCHES.md).
+webrtc-sys = { path = "vendor/webrtc-sys" }

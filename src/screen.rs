@@ -571,7 +571,8 @@ mod loopback {
         let fps: f64 = std::env::var("FPS").ok().and_then(|s| s.parse().ok()).unwrap_or(60.0);
         let kbps: u64 = std::env::var("KBPS").ok().and_then(|s| s.parse().ok()).unwrap_or(20_000);
         let svc = std::env::var("SVC").ok();
-        let (w, h) = (3440u32, 1440u32);
+        let w: u32 = std::env::var("W").ok().and_then(|s| s.parse().ok()).unwrap_or(3440);
+        let h: u32 = std::env::var("H").ok().and_then(|s| s.parse().ok()).unwrap_or(1440);
         let f = PeerConnectionFactory::default();
         let a = f.create_peer_connection(RtcConfiguration::default()).unwrap();
         let b = f.create_peer_connection(RtcConfiguration::default()).unwrap();
@@ -600,9 +601,17 @@ mod loopback {
             .unwrap();
         let caps = f.get_rtp_sender_capabilities(MediaType::Video);
         let mime = format!("video/{codec}");
-        let prefs: Vec<_> = caps.codecs.into_iter().filter(|c| c.mime_type.eq_ignore_ascii_case(&mime)).collect();
+        let prefs: Vec<_> = caps.codecs.into_iter().filter(|c| c.mime_type.eq_ignore_ascii_case(&mime))
+            .filter(|c| {
+                codec != "H264"
+                    || c.sdp_fmtp_line.as_deref().is_some_and(|f| f.contains("42e01f") && f.contains("packetization-mode=1"))
+            })
+            .collect();
         assert!(!prefs.is_empty(), "{codec} not supported");
         tr.set_codec_preferences(prefs).unwrap();
+        if std::env::var("HW").is_ok() {
+            tr.sender().set_video_encoder_backend(livekit::webrtc::rtp_sender::VideoEncoderBackend::Vaapi);
+        }
         let mut p = tr.sender().parameters();
         p.set_degradation_preference(DegradationPreference::MaintainResolution);
         tr.sender().set_parameters(p).unwrap();
@@ -628,7 +637,8 @@ mod loopback {
         let start = Instant::now();
         let mut next_stat = Duration::from_secs(1);
         let mut n = 0u64;
-        while start.elapsed() < Duration::from_secs(12) {
+        let mut reported = false;
+        while start.elapsed() < Duration::from_secs(13) {
             let mut buf = I420Buffer::new(w, h);
             {
                 let (sy, _, _) = base.strides();
@@ -663,6 +673,16 @@ mod loopback {
                             o.outbound.quality_limitation_reason,
                             o.outbound.quality_limitation_resolution_changes,
                         );
+                    }
+                }
+            }
+            if start.elapsed() >= Duration::from_secs(12) && !reported {
+                reported = true;
+                for s in b.get_stats().await.unwrap() {
+                    if let RtcStats::InboundRtp(i) = s
+                        && i.stream.kind == "video"
+                    {
+                        println!("received {}x{} decoded {} frames", i.inbound.frame_width, i.inbound.frame_height, i.inbound.frames_decoded);
                     }
                 }
             }
