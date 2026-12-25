@@ -47,6 +47,10 @@ pub struct TrackStats {
     pub packets_lost: i64,
     pub jitter_ms: f64,
     pub frames_dropped: u32,
+    /// Our own streams: encoder in use, whether it's hardware, and what limits quality.
+    pub encoder: String,
+    pub hardware: bool,
+    pub limited_by: String,
 }
 
 /// Which simulcast layer to receive for a camera.

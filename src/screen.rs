@@ -20,7 +20,7 @@ use std::{
 use livekit::webrtc::prelude::VideoBuffer;
 use anyhow::{Context, Result, anyhow};
 use livekit::{
-    options::{TrackPublishOptions, VideoCodec, VideoEncoding},
+    options::{DegradationPreference, TrackPublishOptions, VideoCodec, VideoEncoderBackend, VideoEncoding},
     prelude::*,
     webrtc::{
         desktop_capturer::{CaptureError, CaptureSource, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions},
@@ -81,7 +81,7 @@ impl Codec {
     }
     pub fn hint(self) -> &'static str {
         match self {
-            Self::H264 => "GPU encode via VA-API if available; lowest CPU use",
+            Self::H264 => "GPU encoding on most systems; lowest CPU use",
             Self::Vp9 => "Software encode; sharpest text per bit, heavy at 60 fps",
             Self::Av1 => "Software encode; very heavy, browsers decode fine",
             Self::Vp8 => "Most compatible, least efficient",
@@ -97,6 +97,62 @@ impl Codec {
     }
 }
 
+/// Which encoder does the work. Only the ones this build and machine have are offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Encoder {
+    #[default]
+    Auto,
+    Hardware,
+    Software,
+    Nvenc,
+    Vaapi,
+    VideoToolbox,
+}
+
+impl Encoder {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Hardware => "GPU",
+            Self::Software => "CPU",
+            Self::Nvenc => "NVENC",
+            Self::Vaapi => "VA-API",
+            Self::VideoToolbox => "VideoToolbox",
+        }
+    }
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Auto => "Uses the GPU when it supports the codec, otherwise the CPU.",
+            Self::Hardware => "Any GPU encoder this machine has.",
+            Self::Software => "CPU only. Works everywhere; heavy at high resolutions.",
+            Self::Nvenc => "NVIDIA GPU (H.264, H.265, AV1).",
+            Self::Vaapi => "AMD or Intel GPU on Linux (H.264).",
+            Self::VideoToolbox => "Apple's hardware encoder (H.264, H.265).",
+        }
+    }
+    fn lk(self) -> VideoEncoderBackend {
+        match self {
+            Self::Auto => VideoEncoderBackend::Auto,
+            Self::Hardware => VideoEncoderBackend::Hardware,
+            Self::Software => VideoEncoderBackend::Software,
+            Self::Nvenc => VideoEncoderBackend::Nvenc,
+            Self::Vaapi => VideoEncoderBackend::Vaapi,
+            Self::VideoToolbox => VideoEncoderBackend::VideoToolbox,
+        }
+    }
+    /// Encoders available here (asked once; it probes the GPU).
+    pub fn available() -> &'static [Encoder] {
+        static LIST: std::sync::OnceLock<Vec<Encoder>> = std::sync::OnceLock::new();
+        LIST.get_or_init(|| {
+            let have: Vec<VideoEncoderBackend> = VideoEncoderBackend::list_available().into_iter().collect();
+            [Self::Auto, Self::Hardware, Self::Nvenc, Self::Vaapi, Self::VideoToolbox, Self::Software]
+                .into_iter()
+                .filter(|e| matches!(e, Self::Auto | Self::Software) || have.contains(&e.lk()))
+                .collect()
+        })
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ShareSettings {
@@ -107,6 +163,7 @@ pub struct ShareSettings {
     pub cursor: bool,
     /// Show a local preview tile (costs some CPU for the RGBA conversion).
     pub preview: bool,
+    pub encoder: Encoder,
 }
 
 impl Default for ShareSettings {
@@ -118,6 +175,7 @@ impl Default for ShareSettings {
             bitrate_kbps: 20_000,
             cursor: true,
             preview: true,
+            encoder: Encoder::Auto,
         }
     }
 }
@@ -305,6 +363,9 @@ pub async fn start(
             max_framerate: settings.fps as f64,
         }),
         simulcast: false,
+        video_encoder: settings.encoder.lk(),
+        // Text has to stay sharp: drop frames before resolution.
+        degradation_preference: Some(DegradationPreference::MaintainResolution),
         ..Default::default()
     };
     let publication = match room.local_participant().publish_track(LocalTrack::Video(track), opts).await {

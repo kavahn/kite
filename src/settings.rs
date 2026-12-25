@@ -57,11 +57,13 @@ pub(super) struct VideoPrefs {
     pub show_ping: bool,
     /// Preferred quality for cameras (screen shares are always sent at one quality).
     pub camera_quality: ReceiveQuality,
+    /// GPU for hardware encoding on Linux: "auto" or a render node like "renderD129".
+    pub encode_gpu: String,
 }
 
 impl Default for VideoPrefs {
     fn default() -> Self {
-        Self { show_stats: false, show_ping: true, camera_quality: ReceiveQuality::Auto }
+        Self { show_stats: false, show_ping: true, camera_quality: ReceiveQuality::Auto, encode_gpu: "auto".into() }
     }
 }
 
@@ -1179,6 +1181,52 @@ impl App {
             // Turning it "on" again restarts it with the new settings.
             self.send(Cmd::SetCamera { on: true, settings: self.prefs.camera.clone() });
         }
+        card(ui, "Video encoding", None, |ui| {
+            let s = &mut self.prefs.share;
+            ui.horizontal_wrapped(|ui| {
+                for e in crate::screen::Encoder::available() {
+                    if theme::chip(ui, s.encoder == *e, e.label()).clicked() {
+                        s.encoder = *e;
+                    }
+                }
+            });
+            ui.label(RichText::new(s.encoder.hint()).small().color(pal().text_faint));
+            if let Some(t) = self.media.stats.lock().tracks.get("local-screen").filter(|t| !t.encoder.is_empty()) {
+                ui.add_space(4.0);
+                let limit = if t.limited_by.is_empty() { String::new() } else { format!(" · limited by {}", t.limited_by) };
+                ui.label(
+                    RichText::new(format!(
+                        "In use: {} on the {} · {}×{}{limit}",
+                        t.encoder,
+                        if t.hardware { "GPU" } else { "CPU" },
+                        t.width,
+                        t.height
+                    ))
+                    .color(pal().text),
+                );
+            }
+            let gpus = crate::gpu::list();
+            let usable: Vec<&crate::gpu::Gpu> = gpus.iter().filter(|g| g.va_driver().is_some()).collect();
+            if usable.len() > 1 {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("GPU").color(pal().text_strong));
+                    let vp = &mut self.prefs.video;
+                    let current = if vp.encode_gpu == "auto" {
+                        "Automatic (graphics card first)".to_string()
+                    } else {
+                        gpus.iter().find(|g| g.node == vp.encode_gpu).map(|g| g.label()).unwrap_or_else(|| vp.encode_gpu.clone())
+                    };
+                    egui::ComboBox::from_id_salt("encode_gpu").selected_text(current).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut vp.encode_gpu, "auto".to_string(), "Automatic (graphics card first)");
+                        for g in &usable {
+                            ui.selectable_value(&mut vp.encode_gpu, g.node.clone(), g.label());
+                        }
+                    });
+                });
+                ui.label(RichText::new("Takes effect next time Kite starts.").small().color(pal().text_faint));
+            }
+        });
         let s = self.prefs.share.clone();
         card(ui, "Going live", None, |ui| {
             ui.label(
@@ -1241,6 +1289,13 @@ impl App {
         v.push(format!("{codec}{}", fmt_kbps(t.kbps)));
         if key != "local-screen" {
             v.push(format!("lost {} · jitter {:.0} ms · dropped {}", t.packets_lost, t.jitter_ms, t.frames_dropped));
+        } else {
+            if !t.encoder.is_empty() {
+                v.push(format!("encoder {} ({})", t.encoder, if t.hardware { "GPU" } else { "CPU" }));
+            }
+            if !t.limited_by.is_empty() {
+                v.push(format!("limited by {}", t.limited_by));
+            }
         }
         v
     }
@@ -1447,7 +1502,12 @@ impl App {
             );
             ui.horizontal(|ui| {
                 let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.recovery_key).password(true).desired_width(320.0).hint_text("Recovery key"),
+                    egui::TextEdit::singleline(&mut self.recovery_key)
+                        .password(true)
+                        .desired_width(320.0)
+                        .vertical_align(egui::Align::Center)
+                        .min_size(Vec2::new(0.0, 30.0))
+                        .hint_text("Recovery key"),
                 );
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (ui.button("Verify").clicked() || enter) && !self.recovery_key.is_empty() {
@@ -1496,7 +1556,35 @@ impl App {
                     ui.label(RichText::new(theme::APP_NAME).strong().color(pal().text_strong));
                     ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).small().color(pal().text_muted));
                 });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let busy = matches!(self.update, Some(crate::types::UpdateState::Checking | crate::types::UpdateState::Downloading { .. }));
+                    if ui.add_enabled(!busy, egui::Button::new("Check for updates")).clicked() {
+                        self.update_hidden = false;
+                        self.update_checked = Some(std::time::Instant::now());
+                        self.send(Cmd::CheckUpdate { manual: true });
+                    }
+                });
             });
+            {
+                use crate::types::UpdateState as U;
+                let status = match &self.update {
+                    Some(U::Checking) => Some(("Checking…".to_string(), pal().text_muted)),
+                    Some(U::UpToDate) => Some(("You're on the latest version.".to_string(), pal().green)),
+                    Some(U::Available(i)) => Some((format!("Kite {} is available: use the bar at the top.", i.version), pal().text)),
+                    Some(U::Downloading { version, progress }) => Some((format!("Downloading {version}… {:.0}%", progress * 100.0), pal().text_muted)),
+                    Some(U::Restart(_)) => Some(("Update installed: restart Kite to use it.".to_string(), pal().green)),
+                    Some(U::OpenedPage) => Some(("Opened the download page in your browser.".to_string(), pal().text_muted)),
+                    Some(U::Failed(e)) => Some((format!("Couldn't check: {e}"), pal().yellow)),
+                    _ => None,
+                };
+                if let Some((t, c)) = status {
+                    ui.label(RichText::new(t).small().color(c));
+                }
+            }
+            ui.add_space(4.0);
+            if switch_row(ui, &mut self.prefs.check_updates, "Check for updates", "When Kite starts, and every few hours. Updates are verified against their published checksums before installing.") {
+                self.save_prefs();
+            }
             ui.add_space(4.0);
             ui.label(
                 RichText::new(

@@ -93,6 +93,7 @@ struct Prefs {
     theme: crate::themes::ThemeChoice,
     /// Width of the room list, set by dragging its edge.
     pub(crate) sidebar_width: f32,
+    check_updates: bool,
 }
 
 impl Default for Prefs {
@@ -113,6 +114,7 @@ impl Default for Prefs {
             camera: Default::default(),
             theme: Default::default(),
             sidebar_width: SIDEBAR_DEFAULT,
+            check_updates: true,
         }
     }
 }
@@ -195,6 +197,12 @@ pub struct App {
     theater: bool,
 
     go_live_open: bool,
+    update: Option<crate::types::UpdateState>,
+    /// "Later" was clicked on the update bar.
+    update_hidden: bool,
+    /// The update bar's Update button was clicked (so failures show there).
+    update_installing: bool,
+    update_checked: Option<std::time::Instant>,
     /// App-side screen/window picker (not used when the OS portal picks).
     picker: Option<Picker>,
     settings_open: bool,
@@ -266,6 +274,10 @@ impl App {
             call_chat: false,
             theater: false,
             go_live_open: false,
+            update: None,
+            update_hidden: false,
+            update_installing: false,
+            update_checked: None,
             picker: None,
             settings_open: false,
             settings: Default::default(),
@@ -356,6 +368,7 @@ impl App {
             Ev::Verified(v) => self.verified = Some(v),
             Ev::Rooms(r) => self.rooms = r,
             Ev::Bridges(b) => self.settings.bridges = Some(b),
+            Ev::Update(u) => self.update = Some(u),
             Ev::Select(room) => {
                 self.selected = Some(room.clone());
                 self.space_filter = None;
@@ -474,7 +487,9 @@ impl App {
                                 egui::TextEdit::singleline(val)
                                     .password(pw)
                                     .desired_width(f32::INFINITY)
-                                    .margin(Margin::symmetric(10, 8)),
+                                    .vertical_align(egui::Align::Center)
+                                    .min_size(Vec2::new(0.0, 34.0))
+                                    .margin(Margin::symmetric(10, 0)),
                             )
                         };
                         field(ui, "Homeserver", &mut self.login_hs, false);
@@ -1376,6 +1391,16 @@ impl App {
                 });
                 ui.label(RichText::new(s.codec.hint()).small().color(pal().text_faint));
                 ui.add_space(8.0);
+                theme::section_label(ui, "Encoder");
+                ui.horizontal_wrapped(|ui| {
+                    for e in screen_mod::Encoder::available() {
+                        if theme::chip(ui, s.encoder == *e, e.label()).clicked() {
+                            s.encoder = *e;
+                        }
+                    }
+                });
+                ui.label(RichText::new(s.encoder.hint()).small().color(pal().text_faint));
+                ui.add_space(8.0);
                 theme::section_label(ui, "Bitrate");
                 let mut mbps = s.bitrate_kbps as f32 / 1000.0;
                 if ui.add(egui::Slider::new(&mut mbps, 1.0..=50.0).suffix(" Mbps").step_by(0.5)).changed() {
@@ -1415,6 +1440,83 @@ impl App {
             self.picker = None;
             self.save_prefs();
         }
+    }
+
+    /// Thin bar across the top while an update is available or installing.
+    fn update_bar(&mut self, ui: &mut egui::Ui) {
+        use crate::types::UpdateState as U;
+        let Some(state) = self.update.clone() else { return };
+        let show = match &state {
+            U::Available(_) => !self.update_hidden,
+            U::Downloading { .. } | U::InstallerRunning | U::Restart(_) => true,
+            U::Failed(_) => self.update_installing,
+            _ => false,
+        };
+        if !show {
+            return;
+        }
+        if matches!(state, U::InstallerRunning) {
+            // The installer replaces this copy and starts the new one.
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        egui::Panel::top("update_bar")
+            .resizable(false)
+            .frame(egui::Frame::new().fill(pal().panel).inner_margin(Margin::symmetric(14, 6)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(26.0);
+                    theme::icon_label(ui, Icon::Download, 15.0, pal().text_strong);
+                    match &state {
+                        U::Available(info) => {
+                            ui.label(RichText::new(format!("Kite {} is available", info.version)).strong().color(pal().text_strong));
+                            if ui.link(RichText::new("What's new").color(pal().link)).clicked() {
+                                let _ = open::that_detached(&info.page);
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if theme::icon_button_sized(ui, Icon::Close, "Later", false, false, 24.0).clicked() {
+                                    self.update_hidden = true;
+                                }
+                                let label = if crate::update::can_self_update() { "Update now" } else { "Download" };
+                                if theme::pill(ui, label, pal().accent_strong).clicked() {
+                                    self.update_installing = true;
+                                    self.send(Cmd::InstallUpdate(info.clone()));
+                                }
+                            });
+                        }
+                        U::Downloading { version, progress } => {
+                            ui.label(RichText::new(format!("Downloading Kite {version}…")).color(pal().text_strong));
+                            ui.add(egui::ProgressBar::new(*progress).desired_width(220.0).show_percentage());
+                        }
+                        U::InstallerRunning => {
+                            ui.label(RichText::new("Installing the update. Kite will open again in a moment.").color(pal().text_strong));
+                        }
+                        U::Restart(path) => {
+                            ui.label(RichText::new("Update installed.").strong().color(pal().text_strong));
+                            ui.label(RichText::new("Restart Kite to use it.").color(pal().text_muted));
+                            let path = path.clone();
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if theme::pill(ui, "Restart now", pal().accent_strong).clicked() {
+                                    match crate::update::restart(&path) {
+                                        Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                                        Err(e) => self.update = Some(U::Failed(format!("couldn't restart: {e}"))),
+                                    }
+                                }
+                            });
+                        }
+                        U::Failed(err) => {
+                            ui.label(RichText::new("Update failed:").strong().color(pal().red));
+                            let w = ui.available_width() - 60.0;
+                            theme::label_fit(ui, RichText::new(err).color(pal().text_muted), w);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if theme::icon_button_sized(ui, Icon::Close, "Dismiss", false, false, 24.0).clicked() {
+                                    self.update_installing = false;
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
+                });
+            });
     }
 
     fn error_toasts(&mut self, ctx: &egui::Context) {
@@ -1506,6 +1608,12 @@ impl eframe::App for App {
             self.handle(ev);
         }
         let ctx = ui.ctx().clone();
+        let day_quarter = std::time::Duration::from_secs(6 * 3600);
+        if self.prefs.check_updates && self.update_checked.is_none_or(|t| t.elapsed() > day_quarter) {
+            self.update_checked = Some(std::time::Instant::now());
+            self.send(Cmd::CheckUpdate { manual: false });
+        }
+        self.update_bar(ui);
         if self.need_login {
             self.login_ui(ui);
             return;

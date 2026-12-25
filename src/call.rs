@@ -703,6 +703,13 @@ impl CallManager {
                                     height: o.outbound.frame_height,
                                     fps: o.outbound.frames_per_second,
                                     kbps: 0.0,
+                                    encoder: o.outbound.encoder_implementation.clone(),
+                                    hardware: o.outbound.power_efficient_encoder,
+                                    limited_by: match o.outbound.quality_limitation_reason {
+                                        livekit::webrtc::stats::QualityLimitationReason::Cpu => "CPU".into(),
+                                        livekit::webrtc::stats::QualityLimitationReason::Bandwidth => "bandwidth".into(),
+                                        _ => String::new(),
+                                    },
                                     ..Default::default()
                                 },
                             ));
@@ -746,6 +753,7 @@ impl CallManager {
                         packets_lost: i.received.packets_lost,
                         jitter_ms: i.received.jitter * 1000.0,
                         frames_dropped: i.inbound.frames_dropped,
+                        ..Default::default()
                     },
                 );
             }

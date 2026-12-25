@@ -47,6 +47,9 @@ pub enum Cmd {
     SetVideoQuality { sid: String, quality: crate::media::ReceiveQuality },
     /// Look up which bridge bots exist on our server; answered with `Ev::Bridges`.
     CheckBridges,
+    /// Look for a newer release (`manual`: report "up to date" and errors too).
+    CheckUpdate { manual: bool },
+    InstallUpdate(crate::update::UpdateInfo),
     /// Send a command to a bridge bot in our private chat with it (created if needed), then
     /// switch to that chat.
     BridgeCommand { bot: String, text: String },
@@ -69,6 +72,7 @@ pub enum Ev {
     /// Files chosen in the system picker, to be checked against the upload limit.
     Picked { room: OwnedRoomId, paths: Vec<std::path::PathBuf> },
     Bridges(Vec<crate::bridges::Status>),
+    Update(UpdateState),
     /// Show this room (e.g. the chat with a bridge bot we just messaged).
     Select(OwnedRoomId),
 }
@@ -238,4 +242,18 @@ pub enum CallPhase {
     Joining,
     Connected,
     Leaving,
+}
+
+#[derive(Debug, Clone)]
+pub enum UpdateState {
+    Checking,
+    UpToDate,
+    Available(crate::update::UpdateInfo),
+    Downloading { version: String, progress: f32 },
+    /// Windows: the installer took over; Kite closes and the installer starts the new version.
+    InstallerRunning,
+    /// The new version is in place; restart to use it.
+    Restart(std::path::PathBuf),
+    OpenedPage,
+    Failed(String),
 }

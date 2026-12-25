@@ -482,6 +482,10 @@ impl App {
                         .desired_rows(1)
                         .frame(egui::Frame::NONE)
                         .desired_width(f32::INFINITY)
+                        // Same height as the attach button, text centred in it.
+                        .min_size(Vec2::new(0.0, 26.0))
+                        .vertical_align(egui::Align::Center)
+                        .margin(Margin::symmetric(2, 0))
                         .hint_text(hint),
                 );
                 changed = resp.changed();
@@ -939,7 +943,10 @@ impl App {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             let r = ui.add(
-                                egui::TextEdit::singleline(&mut self.chat.react_custom).desired_width(150.0).hint_text("Any emoji or text"),
+                                egui::TextEdit::singleline(&mut self.chat.react_custom)
+                                    .desired_width(150.0)
+                                    .vertical_align(egui::Align::Center)
+                                    .hint_text("Any emoji or text"),
                             );
                             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                             if (ui.button("React").clicked() || enter) && !self.chat.react_custom.trim().is_empty() {
@@ -1333,6 +1340,14 @@ mod shot {
             in_call: vec![crate::types::CallMember { user_id: "@sam:x".into(), device_id: "A".into(), name: "Sam".into() }],
             ..mk("!v:x", "Hangout lounge", None, 0)
         });
+        if std::env::var("UPDATE").is_ok() {
+            app.update = Some(crate::types::UpdateState::Available(crate::update::UpdateInfo {
+                version: "0.3.0".into(),
+                page: "https://github.com/kavahn/kite/releases".into(),
+                asset: None,
+                sums_url: None,
+            }));
+        }
         if std::env::var("CALL").is_ok() {
             app.call.room = Some(vid.clone());
             app.call.phase = CallPhase::Connected;
@@ -1508,6 +1523,7 @@ mod shot {
                     app.login_ui(ui);
                     return;
                 }
+                app.update_bar(ui);
                 app.rail(ui);
                 app.sidebar(ui);
                 app.main_area(ui);

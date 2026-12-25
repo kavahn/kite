@@ -7,6 +7,7 @@ mod call;
 mod camera;
 mod dsp;
 mod files;
+mod gpu;
 mod hotkeys;
 mod icons;
 mod markdown;
@@ -20,6 +21,7 @@ mod themes;
 mod timeline;
 mod types;
 mod ui;
+mod update;
 
 use eframe::egui;
 use tracing_subscriber::EnvFilter;
@@ -40,6 +42,9 @@ fn harden_dll_search() {
 fn main() -> eframe::Result<()> {
     #[cfg(windows)]
     harden_dll_search();
+    // Before any thread starts: point hardware encoding at the right GPU.
+    let prefs = std::fs::read(session::data_dir().join("prefs.json")).unwrap_or_default();
+    let encode_gpu = gpu::apply(&gpu::saved_pref(&prefs));
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,kite=info,livekit=warn"));
     // Windows release builds have no console, so log to a file in the (per-user) data folder.
     #[cfg(all(windows, not(debug_assertions)))]
@@ -58,6 +63,9 @@ fn main() -> eframe::Result<()> {
     // doesn't pass one explicitly. Pin aws-lc-rs process-wide.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
+    if let Some(g) = &encode_gpu {
+        tracing::info!("hardware encoding on {} (LIBVA_DRIVER_NAME={:?})", g.label(), std::env::var("LIBVA_DRIVER_NAME").ok());
+    }
     session::migrate_old_name();
     files::clean_open_cache();
 

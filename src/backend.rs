@@ -113,6 +113,49 @@ pub async fn run(
                 session::clear();
                 ev.send(Ev::NeedLogin { error: None });
             }
+            Cmd::CheckUpdate { manual } => {
+                tokio::spawn(async move {
+                    use crate::types::UpdateState as U;
+                    if manual {
+                        ev.send(Ev::Update(U::Checking));
+                    }
+                    match crate::update::check().await {
+                        Ok(Some(u)) => ev.send(Ev::Update(U::Available(u))),
+                        Ok(None) if manual => ev.send(Ev::Update(U::UpToDate)),
+                        Ok(None) => {}
+                        Err(e) => {
+                            warn!("update check: {e:#}");
+                            if manual {
+                                ev.send(Ev::Update(U::Failed(format!("{e:#}"))));
+                            }
+                        }
+                    }
+                });
+            }
+            Cmd::InstallUpdate(info) => {
+                tokio::spawn(async move {
+                    use crate::types::UpdateState as U;
+                    let version = info.version.clone();
+                    ev.send(Ev::Update(U::Downloading { version: version.clone(), progress: 0.0 }));
+                    let last = std::sync::atomic::AtomicU8::new(0);
+                    let r = crate::update::install(&info, |p| {
+                        let pct = (p * 100.0) as u8;
+                        if last.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct {
+                            ev.send(Ev::Update(U::Downloading { version: version.clone(), progress: p }));
+                        }
+                    })
+                    .await;
+                    ev.send(Ev::Update(match r {
+                        Ok(crate::update::Installed::InstallerRunning) => U::InstallerRunning,
+                        Ok(crate::update::Installed::Restart(p)) => U::Restart(p),
+                        Ok(crate::update::Installed::OpenedPage) => U::OpenedPage,
+                        Err(e) => {
+                            warn!("update: {e:#}");
+                            U::Failed(format!("{e:#}"))
+                        }
+                    }));
+                });
+            }
             Cmd::CheckBridges => {
                 let Some(client) = client else { continue };
                 tokio::spawn(async move { ev.send(Ev::Bridges(check_bridges(&client).await)) });
