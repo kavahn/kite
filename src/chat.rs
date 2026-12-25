@@ -484,7 +484,7 @@ impl App {
                         .desired_width(f32::INFINITY)
                         // Same height as the attach button, text centred in it.
                         .min_size(Vec2::new(0.0, 26.0))
-                        .vertical_align(egui::Align::Center)
+                        .align(egui::Align2::LEFT_CENTER)
                         .margin(Margin::symmetric(2, 0))
                         .hint_text(hint),
                 );
@@ -945,7 +945,7 @@ impl App {
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut self.chat.react_custom)
                                     .desired_width(150.0)
-                                    .vertical_align(egui::Align::Center)
+                                    .align(egui::Align2::LEFT_CENTER)
                                     .hint_text("Any emoji or text"),
                             );
                             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));

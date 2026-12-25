@@ -1505,7 +1505,7 @@ impl App {
                     egui::TextEdit::singleline(&mut self.recovery_key)
                         .password(true)
                         .desired_width(320.0)
-                        .vertical_align(egui::Align::Center)
+                        .align(egui::Align2::LEFT_CENTER)
                         .min_size(Vec2::new(0.0, 30.0))
                         .hint_text("Recovery key"),
                 );

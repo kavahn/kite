@@ -487,7 +487,7 @@ impl App {
                                 egui::TextEdit::singleline(val)
                                     .password(pw)
                                     .desired_width(f32::INFINITY)
-                                    .vertical_align(egui::Align::Center)
+                                    .align(egui::Align2::LEFT_CENTER)
                                     .min_size(Vec2::new(0.0, 34.0))
                                     .margin(Margin::symmetric(10, 0)),
                             )
